@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="audit-session-token" content="">
+  <meta name="audit-mode" content="static">
+  <title>Linux Audit Panel · Seguridad local de solo lectura</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+              <path d="M16 3.5L5.5 7.9v6.9c0 6.5 4.5 11.9 10.5 13.7 6-1.8 10.5-7.2 10.5-13.7V7.9L16 3.5z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/>
+              <path d="M11.6 16.2l3 3 5.8-6.4" stroke="var(--emerald)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1>Linux Audit Panel</h1>
+              <span id="mode-badge" class="mode-badge hidden">Modo Demo</span>
+              <div id="demo-os-switcher" class="os-switcher hidden" role="group" aria-label="Cambiar sistema operativo en modo demo">
+                <button type="button" class="os-switch-btn is-active" data-demo-os="linux" aria-pressed="true">Linux</button>
+                <button type="button" class="os-switch-btn" data-demo-os="windows" aria-pressed="false">Windows</button>
+              </div>
+            </div>
+            <p class="brand-sub">Auditoría local de solo lectura para Linux y Windows · sin dependencias externas</p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="select-wrap" for="report-select">
+            <span class="sr-only">Seleccionar informe</span>
+            <select id="report-select" class="select-input" aria-label="Seleccionar informe histórico"></select>
+          </label>
+
+          <button id="theme-toggle" type="button" class="btn btn-ghost" aria-label="Cambiar tema claro u oscuro" title="Cambiar entre tema oscuro y claro">
+            <span id="theme-icon" class="btn-icon" aria-hidden="true"></span>
+            <span id="theme-label" class="hide-sm">Claro</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <div id="banner-area" class="banner-area" aria-live="polite"></div>
+
+      <section id="hero-section" class="hero-card" aria-label="Postura general de seguridad">
+        <div class="hero-ring-col">
+          <div class="ring-wrap">
+            <svg class="health-ring" viewBox="0 0 120 120" width="124" height="124" role="img" aria-label="Índice de postura de seguridad">
+              <circle class="ring-track" cx="60" cy="60" r="50" fill="none" stroke-width="9"/>
+              <circle id="ring-progress" class="ring-progress tone-cyan" cx="60" cy="60" r="50" fill="none" stroke-width="9" stroke-linecap="round" stroke-dasharray="314.16" stroke-dashoffset="314.16" transform="rotate(-90 60 60)"/>
+            </svg>
+            <div class="ring-center">
+              <span id="ring-score" class="ring-score mono">--</span>
+              <span class="ring-label">Índice</span>
+            </div>
+          </div>
+          <span id="status-pill" class="status-pill tone-cyan">Cargando…</span>
+        </div>
+
+        <div class="hero-body">
+          <p id="hero-sentence" class="hero-sentence">Cargando el último informe de auditoría…</p>
+          <div id="hero-meta" class="hero-meta mono"></div>
+          <div id="hero-diff-strip" class="diff-strip"></div>
+
+          <div class="sev-pills" role="group" aria-label="Filtrar hallazgos por severidad">
+            <button type="button" class="sev-pill is-active" data-sev="all">
+              <span>Todos</span><strong id="count-all" class="mono">0</strong>
+            </button>
+            <button type="button" class="sev-pill sev-alta" data-sev="alta">
+              <span>Alta</span><strong id="count-alta" class="mono">0</strong>
+            </button>
+            <button type="button" class="sev-pill sev-media" data-sev="media">
+              <span>Media</span><strong id="count-media" class="mono">0</strong>
+            </button>
+            <button type="button" class="sev-pill sev-baja" data-sev="baja">
+              <span>Baja</span><strong id="count-baja" class="mono">0</strong>
+            </button>
+            <button type="button" class="sev-pill sev-info" data-sev="info">
+              <span>Info</span><strong id="count-info" class="mono">0</strong>
+            </button>
+          </div>
+        </div>
+
+        <div class="hero-actions">
+          <button id="run-btn" type="button" class="btn btn-primary btn-run">
+            <span id="run-spinner" class="spinner hidden" aria-hidden="true"></span>
+            <span id="run-btn-label">Ejecutar auditoría</span>
+          </button>
+
+          <div id="run-progress" class="run-progress hidden" aria-live="polite">
+            <div class="progress-track">
+              <div class="progress-bar-indet"></div>
+            </div>
+            <span id="run-progress-text" class="progress-text mono">Analizando sistema…</span>
+          </div>
+
+          <div class="export-group">
+            <button id="export-json-btn" type="button" class="btn btn-secondary" title="Descargar informe completo en JSON">
+              Exportar JSON
+            </button>
+            <button id="export-md-btn" type="button" class="btn btn-secondary" title="Descargar resumen legible en Markdown">
+              Exportar MD
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <nav class="tabs-bar" role="tablist" aria-label="Secciones de la auditoría">
+        <button type="button" class="tab-btn is-active" role="tab" id="tab-resumen" aria-selected="true" data-tab="resumen">
+          <span>Resumen</span><span id="badge-tab-resumen" class="tab-count mono">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-red" aria-selected="false" data-tab="red">
+          <span>Red y Puertos</span><span id="badge-tab-red" class="tab-count mono">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-procesos" aria-selected="false" data-tab="procesos">
+          <span>Procesos</span><span id="badge-tab-procesos" class="tab-count mono">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-persistencia" aria-selected="false" data-tab="persistencia">
+          <span>Persistencia</span><span id="badge-tab-persistencia" class="tab-count mono">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-ssh" aria-selected="false" data-tab="ssh">
+          <span id="label-tab-ssh">SSH y Firewall</span><span id="badge-tab-ssh" class="tab-count mono"></span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-historial" aria-selected="false" data-tab="historial">
+          <span>Historial</span><span id="badge-tab-historial" class="tab-count mono">0</span>
+        </button>
+      </nav>
+
+      <div id="tab-panels" class="tab-panels">
+        <section id="panel-resumen" class="tab-panel" role="tabpanel" aria-labelledby="tab-resumen"></section>
+        <section id="panel-red" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-red"></section>
+        <section id="panel-procesos" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-procesos"></section>
+        <section id="panel-persistencia" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-persistencia"></section>
+        <section id="panel-ssh" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-ssh"></section>
+        <section id="panel-historial" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-historial"></section>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>Linux Audit Panel · Estrictamente solo lectura · Sin telemetría ni CDN externos</span>
+        <span id="footer-status" class="mono"></span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
