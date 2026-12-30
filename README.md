@@ -172,11 +172,11 @@ python3 src/panel.py --port 8899 --no-browser
 
 ## Demostración interactiva en GitHub Pages
 
-El repositorio incluye [`.github/workflows/pages.yml`](.github/workflows/pages.yml) para desplegar automáticamente la carpeta `web/` en GitHub Pages al hacer push a `main`.
+**Demo en vivo:** [https://danielalvalf.github.io/html-audit-panel/](https://danielalvalf.github.io/html-audit-panel/)
 
-1. En GitHub, abre **Settings → Pages**.
-2. En **Build and deployment → Source**, elige **GitHub Actions**.
-3. Al ejecutarse el flujo, la web cargará automáticamente `demo-data.json` en **Modo Demo** con el selector interactivo **Linux / Windows**.
+La web carga automáticamente `demo-data.json` en **Modo Demo** (datos de ejemplo sanitizados, sin información real de ningún equipo) con el selector interactivo **Linux / Windows**.
+
+Actualmente se sirve desde la rama `gh-pages` (`Settings → Pages → Deploy from a branch → gh-pages / (root)`). El repositorio incluye también `.github/workflows/pages.yml` para desplegar automáticamente la carpeta `web/` vía GitHub Actions.
 
 Para previsualizar el modo estático en local:
 
