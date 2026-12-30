@@ -1,0 +1,13 @@
+# Referencia personal temporal (no subir nunca)
+legacy_ref/
+
+# Configuración y datos personales de auditoría
+baseline.json
+*.local.json
+.env
+
+# Python y editor
+__pycache__/
+*.py[cod]
+.venv/
+.vscode/

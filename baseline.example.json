@@ -1,0 +1,65 @@
+{
+  "_comment": "Plantilla multiplataforma (Linux + Windows). Copia a ~/.config/linux-audit-panel/baseline.json (Linux) o %LOCALAPPDATA%\\linux-audit-panel\\baseline.json (Windows), o ejecuta `python3 src/collector.py --init-baseline`.",
+  "expect_ssh_disabled": true,
+  "expect_rdp_disabled": true,
+  "expect_smb_disabled": true,
+  "expected_local_tcp_ports": [
+    53,
+    631
+  ],
+  "expected_local_processes": [
+    "containerd"
+  ],
+  "expected_public_tcp_ports": [],
+  "expected_public_udp_ports": [
+    5353
+  ],
+  "expected_public_udp_ranges": [],
+  "expected_public_udp_processes": [
+    "avahi-daemon",
+    "chronyd"
+  ],
+  "allow_dhcpv6_link_local": true,
+  "known_peer_prefixes": [
+    "127.",
+    "::1",
+    "fe80:",
+    "10.",
+    "172.16.",
+    "192.168."
+  ],
+  "browsers": [
+    "firefox",
+    "firefox-bin",
+    "firefox.exe",
+    "chromium",
+    "chrome",
+    "chrome.exe",
+    "msedge.exe",
+    "brave",
+    "brave.exe"
+  ],
+  "browser_ports": [
+    80,
+    443
+  ],
+  "cron_d": [
+    ".placeholder",
+    "anacron",
+    "e2scrub_all"
+  ],
+  "user_crontab": [],
+  "autostart": [],
+  "systemd_user": [],
+  "launchers": [
+    "mimeapps.list",
+    "mimeinfo.cache"
+  ],
+  "launcher_prefixes": [],
+  "local_bin": [],
+  "windows_run_entries": [
+    "SecurityHealth"
+  ],
+  "windows_startup_files": [],
+  "windows_scheduled_tasks": []
+}

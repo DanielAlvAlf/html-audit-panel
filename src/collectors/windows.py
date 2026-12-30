@@ -1,0 +1,1537 @@
+"""Colector de auditoría de seguridad en solo lectura para Windows.
+
+Utiliza exclusivamente la biblioteca estándar de Python (`winreg`, `ctypes`,
+`csv`, `subprocess` con `CREATE_NO_WINDOW`) y herramientas nativas de Windows
+(`netstat`, `tasklist`, `netsh`, `schtasks`, PowerShell opcional, `winget`
+opcional). Nunca modifica el sistema ni intenta autoelevar privilegios.
+"""
+from __future__ import annotations
+
+import csv
+import getpass
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from datetime import datetime
+from typing import Any
+
+from .common import (
+    DEFAULT_BASELINE,
+    SCHEMA_VERSION,
+    compute_health_score,
+    compute_status,
+    default_baseline_path,
+    default_output_dir,
+    ensure_private_dir,
+    is_windows_admin,
+    load_baseline,
+    local_scope,
+    normalize_baseline,
+    sort_findings,
+    split_addr,
+    subprocess_kwargs,
+    write_private_json,
+)
+
+WINDOWS_SUSPICIOUS_RE = re.compile(
+    r"(?:"
+    r"powershell(?:\.exe)?\b[^\r\n]*(?:-enc(?:odedcommand)?\b|-e\s+[A-Za-z0-9+/=]{12,}|-w(?:indowstyle)?\s+hidden\b|\biex\b|invoke-expression|downloadstring)"
+    r"|\bcmd(?:\.exe)?\s+/c\b"
+    r"|\bmshta(?:\.exe)?\b"
+    r"|\bwscript(?:\.exe)?\b"
+    r"|\bcscript(?:\.exe)?\b"
+    r"|%temp%|\\temp\\"
+    r"|\bcurl(?:\.exe)?\b"
+    r"|\bcertutil(?:\.exe)?\b"
+    r"|\bbitsadmin(?:\.exe)?\b"
+    r"|\bregsvr32(?:\.exe)?\b[^\r\n]*https?://"
+    r")",
+    re.IGNORECASE,
+)
+
+ACCESS_DENIED_PATTERNS = (
+    "access is denied",
+    "acceso denegado",
+    "requires elevation",
+    "se requiere elevaci",
+    "0x80070005",
+    "not enough privileges",
+    "permisos insuficientes",
+    "unauthorizedaccessexception",
+)
+
+REMOTE_ACCESS_PORTS: dict[int, tuple[str, str]] = {
+    3389: ("RDP", "expect_rdp_disabled"),
+    22: ("OpenSSH", "expect_ssh_disabled"),
+    445: ("SMB", "expect_smb_disabled"),
+}
+
+
+def get_target_user() -> tuple[str, str, bool]:
+    """Devuelve (usuario, directorio home, es_administrador)."""
+    user = os.environ.get("USERNAME") or getpass.getuser()
+    home = os.path.expanduser("~")
+    return user, home, is_windows_admin()
+
+
+def detect_os_detail() -> str:
+    rel = platform.release()
+    ver = platform.version()
+    if rel and ver:
+        return f"Windows {rel} ({ver})"
+    return platform.platform()
+
+
+def get_total_memory_bytes() -> int | None:
+    """Lee la memoria física total en Windows mediante GlobalMemoryStatusEx (solo lectura)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        mem = MEMORYSTATUSEX()
+        mem.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+            return int(mem.ullTotalPhys)
+    except Exception:
+        pass
+    return None
+
+
+class WindowsRunner:
+    """Ejecuta herramientas nativas de Windows sin ventana y registra omisiones/errores."""
+
+    def __init__(self, is_admin: bool) -> None:
+        self.is_admin = is_admin
+        self.skipped: list[str] = []
+        self.errors: list[str] = []
+
+    def _is_access_denied(self, text: str) -> bool:
+        low = (text or "").lower()
+        return any(p in low for p in ACCESS_DENIED_PATTERNS)
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        label: str | None = None,
+        timeout: int = 25,
+        ok_codes: tuple[int, ...] = (0,),
+        skip_on_error: bool = False,
+        record_error: bool = True,
+    ) -> tuple[str | None, str]:
+        name = label or " ".join(argv)
+        try:
+            proc = subprocess.run(argv, **subprocess_kwargs(timeout=timeout))
+        except FileNotFoundError:
+            if skip_on_error:
+                self.skipped.append(f"{name} (herramienta no disponible)")
+                return None, "skipped"
+            if record_error:
+                self.errors.append(f"{name}: comando no disponible")
+            return None, "error"
+        except subprocess.TimeoutExpired:
+            if skip_on_error:
+                self.skipped.append(f"{name} (tiempo de espera agotado)")
+                return None, "skipped"
+            if record_error:
+                self.errors.append(f"{name}: tiempo de espera agotado ({timeout}s)")
+            return None, "error"
+        except Exception as exc:
+            if skip_on_error:
+                self.skipped.append(f"{name} ({exc})")
+                return None, "skipped"
+            if record_error:
+                self.errors.append(f"{name}: {exc}")
+            return None, "error"
+
+        if proc.returncode in ok_codes:
+            return proc.stdout, "ok"
+
+        detail = (proc.stderr or proc.stdout or f"código {proc.returncode}").strip()[:220]
+        if self._is_access_denied(detail):
+            self.skipped.append(f"{name} (requiere permisos de Administrador)")
+            return None, "skipped"
+        if skip_on_error:
+            self.skipped.append(f"{name} (no disponible o restringido)")
+            return None, "skipped"
+        if record_error:
+            self.errors.append(f"{name}: {detail}")
+        return None, "error"
+
+
+def parse_tasklist_csv(raw: str | None) -> tuple[dict[int, str], list[dict[str, Any]]]:
+    """Parsea `tasklist /FO CSV /NH` -> (mapa pid->proceso, filas de memoria)."""
+    pid_map: dict[int, str] = {0: "System Idle Process", 4: "System"}
+    rows: list[dict[str, Any]] = []
+    if not raw:
+        return pid_map, rows
+
+    reader = csv.reader(io.StringIO(raw))
+    for cols in reader:
+        if len(cols) < 5:
+            continue
+        name = cols[0].strip()
+        try:
+            pid = int(cols[1].strip())
+        except ValueError:
+            continue
+        pid_map[pid] = name
+        digits = re.sub(r"[^\d]", "", cols[4])
+        mem_kb = int(digits) if digits else 0
+        rows.append(
+            {
+                "pid": pid,
+                "cmd": name,
+                "session": cols[2].strip(),
+                "mem_mb": round(mem_kb / 1024.0, 1),
+            }
+        )
+    return pid_map, rows
+
+
+def is_expected_listening_windows(
+    row: dict[str, Any], baseline: dict[str, Any], panel_port: int
+) -> bool:
+    proto = row["proto"]
+    port = row["port"]
+    proc = (row["proc"] or "").lower()
+    scope = row["scope"]
+
+    if proto == "tcp" and scope == "red" and port in REMOTE_ACCESS_PORTS:
+        _, flag_key = REMOTE_ACCESS_PORTS[port]
+        if port in set(baseline["expected_public_tcp_ports"]):
+            return True
+        return not baseline.get(flag_key, True)
+
+    if scope == "red":
+        if proto == "tcp":
+            return port in set(baseline["expected_public_tcp_ports"])
+        if proto == "udp":
+            if port in set(baseline["expected_public_udp_ports"]):
+                return True
+            if proc and proc in {
+                p.lower() for p in baseline["expected_public_udp_processes"]
+            }:
+                return True
+            for rng in baseline["expected_public_udp_ranges"]:
+                if isinstance(rng, list) and len(rng) == 2 and rng[0] <= port <= rng[1]:
+                    return True
+        return False
+
+    if proto == "tcp":
+        if port == panel_port:
+            return True
+        if port in set(baseline["expected_local_tcp_ports"]):
+            return True
+        if proc and proc in {p.lower() for p in baseline["expected_local_processes"]}:
+            return True
+        return False
+
+    return True
+
+
+def parse_netstat_ano(
+    raw: str | None,
+    pid_map: dict[int, str],
+    baseline: dict[str, Any],
+    panel_port: int,
+) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]] | None]:
+    """Parsea `netstat -ano` en inglés y español -> (listening, established)."""
+    if raw is None:
+        return None, None
+
+    prefixes = tuple(str(p).lower() for p in baseline["known_peer_prefixes"])
+    browsers = {str(b).lower() for b in baseline["browsers"]}
+    browser_stems = {b[:-4] if b.endswith(".exe") else b for b in browsers}
+    browser_ports = {str(p) for p in baseline["browser_ports"]}
+
+    listening: list[dict[str, Any]] = []
+    established: list[dict[str, Any]] = []
+
+    for line in raw.splitlines():
+        cols = line.split()
+        if len(cols) < 4:
+            continue
+        proto = cols[0].lower()
+        if proto not in ("tcp", "udp"):
+            continue
+
+        if proto == "tcp":
+            if len(cols) < 5:
+                continue
+            local_raw, foreign_raw, state_raw, pid_raw = (
+                cols[1],
+                cols[2],
+                cols[3].upper(),
+                cols[4],
+            )
+            try:
+                pid = int(pid_raw)
+            except ValueError:
+                pid = -1
+            proc = pid_map.get(pid, "")
+
+            if state_raw in ("LISTENING", "ESCUCHANDO"):
+                host, port_s = split_addr(local_raw)
+                try:
+                    port = int(port_s)
+                except ValueError:
+                    continue
+                row: dict[str, Any] = {
+                    "proto": "tcp",
+                    "addr": host,
+                    "port": port,
+                    "pid": pid if pid >= 0 else None,
+                    "proc": proc,
+                    "scope": local_scope(host),
+                }
+                row["expected"] = is_expected_listening_windows(
+                    row, baseline, panel_port
+                )
+                listening.append(row)
+            elif state_raw in ("ESTABLISHED", "ESTABLECIDO"):
+                peer_host, peer_port = split_addr(foreign_raw)
+                peer_ip = peer_host.strip("[]")
+                proc_low = proc.lower()
+                proc_stem = proc_low[:-4] if proc_low.endswith(".exe") else proc_low
+                is_browser = proc_low in browsers or proc_stem in browser_stems
+                known = peer_ip.lower().startswith(prefixes) or (
+                    is_browser and peer_port in browser_ports
+                )
+                established.append(
+                    {
+                        "proto": "tcp",
+                        "local": local_raw,
+                        "peer": foreign_raw,
+                        "peer_ip": peer_ip,
+                        "peer_port": peer_port,
+                        "pid": pid if pid >= 0 else None,
+                        "proc": proc,
+                        "known": known,
+                    }
+                )
+        else:
+            # UDP: proto local foreign pid
+            local_raw, pid_raw = cols[1], cols[3]
+            try:
+                pid = int(pid_raw)
+            except ValueError:
+                pid = -1
+            host, port_s = split_addr(local_raw)
+            try:
+                port = int(port_s)
+            except ValueError:
+                continue
+            row = {
+                "proto": "udp",
+                "addr": host,
+                "port": port,
+                "pid": pid if pid >= 0 else None,
+                "proc": pid_map.get(pid, ""),
+                "scope": local_scope(host),
+            }
+            row["expected"] = is_expected_listening_windows(row, baseline, panel_port)
+            listening.append(row)
+
+    listening.sort(
+        key=lambda r: (0 if r["scope"] == "red" else 1, r["proto"], r["port"])
+    )
+    return listening, established
+
+
+def build_remote_access_summary(
+    listening: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    ports_info: list[dict[str, Any]] = []
+    if listening is None:
+        return {
+            "rdp_listening": None,
+            "ssh_listening": None,
+            "smb_exposed": None,
+            "ports": [
+                {"port": p, "name": name, "listening": None, "scope": None, "proc": ""}
+                for p, (name, _) in REMOTE_ACCESS_PORTS.items()
+            ],
+        }
+
+    flags = {"rdp": False, "ssh": False, "smb": False}
+    for port, (name, _) in REMOTE_ACCESS_PORTS.items():
+        matches = [r for r in listening if r["proto"] == "tcp" and r["port"] == port]
+        red_matches = [r for r in matches if r["scope"] == "red"]
+        chosen = red_matches[0] if red_matches else (matches[0] if matches else None)
+        is_red = bool(red_matches)
+        if port == 3389:
+            flags["rdp"] = is_red
+        elif port == 22:
+            flags["ssh"] = is_red
+        elif port == 445:
+            flags["smb"] = is_red
+        ports_info.append(
+            {
+                "port": port,
+                "name": name,
+                "listening": bool(matches),
+                "exposed_network": is_red,
+                "scope": chosen["scope"] if chosen else None,
+                "addr": chosen["addr"] if chosen else "",
+                "proc": chosen["proc"] if chosen else "",
+            }
+        )
+
+    return {
+        "rdp_listening": flags["rdp"],
+        "ssh_listening": flags["ssh"],
+        "smb_exposed": flags["smb"],
+        "ports": ports_info,
+    }
+
+
+def _norm_fw_policy(text: str) -> tuple[str | None, str | None]:
+    low = text.lower()
+    inbound: str | None = None
+    outbound: str | None = None
+    for part in low.split(","):
+        p = part.strip()
+        if "inbound" in p or "entrada" in p:
+            if "block" in p or "bloquear" in p:
+                inbound = "deny"
+            elif "allow" in p or "permitir" in p:
+                inbound = "allow"
+        elif "outbound" in p or "salida" in p:
+            if "allow" in p or "permitir" in p:
+                outbound = "allow"
+            elif "block" in p or "bloquear" in p:
+                outbound = "deny"
+    return inbound, outbound
+
+
+def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
+    """Parsea `netsh advfirewall show allprofiles` en inglés y español."""
+    result: dict[str, Any] = {
+        "engine": "windows_defender_firewall",
+        "checked": state == "ok" and raw is not None,
+        "status": "unknown",
+        "logging": None,
+        "profiles": [],
+        "defaults": {
+            "incoming": None,
+            "outgoing": None,
+            "routed": None,
+            "raw": "",
+        },
+        "rules": [],
+        "rules_total": 0,
+        "raw": (raw or "").strip(),
+    }
+    if not result["checked"] or not raw:
+        return result
+
+    profiles_by_key: dict[str, dict[str, Any]] = {}
+    current_key: str | None = None
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("---"):
+            continue
+        low = stripped.lower()
+
+        # Cabeceras de perfil (inglés y español, tolerante a acentos/codepage)
+        if stripped.endswith(":"):
+            if "domain" in low or "dominio" in low:
+                current_key = "domain"
+                profiles_by_key.setdefault(
+                    current_key,
+                    {
+                        "key": "domain",
+                        "name": "Dominio",
+                        "state": "unknown",
+                        "inbound": None,
+                        "outbound": None,
+                        "policy_raw": "",
+                    },
+                )
+                continue
+            if "private" in low or "privad" in low:
+                current_key = "private"
+                profiles_by_key.setdefault(
+                    current_key,
+                    {
+                        "key": "private",
+                        "name": "Privado",
+                        "state": "unknown",
+                        "inbound": None,
+                        "outbound": None,
+                        "policy_raw": "",
+                    },
+                )
+                continue
+            if "public" in low or re.search(r"p.?blic", low):
+                current_key = "public"
+                profiles_by_key.setdefault(
+                    current_key,
+                    {
+                        "key": "public",
+                        "name": "Público",
+                        "state": "unknown",
+                        "inbound": None,
+                        "outbound": None,
+                        "policy_raw": "",
+                    },
+                )
+                continue
+
+        if not current_key:
+            continue
+
+        m_state = re.match(r"^(?:state|estado)\s{2,}(\S+)", stripped, re.IGNORECASE)
+        if m_state:
+            val = m_state.group(1).strip().lower()
+            if val in ("on", "activado", "activo", "habilitado"):
+                profiles_by_key[current_key]["state"] = "on"
+            elif val in ("off", "desactivado", "inactivo", "deshabilitado"):
+                profiles_by_key[current_key]["state"] = "off"
+            continue
+
+        m_pol = re.match(
+            r"^(?:firewall\s+policy|directiva\s+de\s+firewall)\s{2,}(.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if m_pol:
+            pol_raw = m_pol.group(1).strip()
+            inb, outb = _norm_fw_policy(pol_raw)
+            profiles_by_key[current_key]["inbound"] = inb
+            profiles_by_key[current_key]["outbound"] = outb
+            profiles_by_key[current_key]["policy_raw"] = pol_raw
+
+    ordered = [
+        profiles_by_key[k]
+        for k in ("domain", "private", "public")
+        if k in profiles_by_key
+    ]
+    result["profiles"] = ordered
+    states = [p["state"] for p in ordered]
+    if ordered:
+        if all(s == "on" for s in states):
+            result["status"] = "active"
+        elif all(s == "off" for s in states):
+            result["status"] = "inactive"
+        elif any(s == "off" for s in states):
+            result["status"] = "partial"
+
+        inbounds = [p["inbound"] for p in ordered if p["inbound"]]
+        outbounds = [p["outbound"] for p in ordered if p["outbound"]]
+        result["defaults"]["incoming"] = (
+            "allow" if "allow" in inbounds else (inbounds[0] if inbounds else None)
+        )
+        result["defaults"]["outgoing"] = (
+            "deny" if "deny" in outbounds else (outbounds[0] if outbounds else None)
+        )
+        result["defaults"]["raw"] = ordered[0].get("policy_raw", "")
+
+    return result
+
+
+def parse_netsh_inbound_rules(
+    raw: str | None, limit: int = 40
+) -> tuple[list[dict[str, str]], int]:
+    """Parsea `netsh advfirewall firewall show rule name=all dir=in` (EN + ES)."""
+    if not raw:
+        return [], 0
+
+    blocks: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if cur:
+                blocks.append(cur)
+                cur = {}
+            continue
+        if stripped.startswith("---"):
+            continue
+        if ":" not in stripped:
+            continue
+        key, val = stripped.split(":", 1)
+        k_low = key.strip().lower()
+        v = val.strip()
+        if k_low in ("rule name", "nombre de regla"):
+            if cur:
+                blocks.append(cur)
+                cur = {}
+            cur["name"] = v
+        elif k_low in ("enabled", "habilitada", "habilitado"):
+            cur["enabled"] = v.lower()
+        elif k_low in ("direction", "dirección") or k_low.startswith("direcci"):
+            cur["direction"] = v.lower()
+        elif k_low in ("profiles", "perfiles"):
+            cur["profile"] = v
+        elif k_low in ("action", "acción") or k_low.startswith("acci"):
+            cur["action"] = v.lower()
+        elif k_low in ("localport", "puerto local"):
+            cur["port"] = v
+        elif k_low in ("remoteip", "ip remota"):
+            cur["remote"] = v
+        elif k_low in ("protocol", "protocolo"):
+            cur["proto"] = v
+    if cur:
+        blocks.append(cur)
+
+    allow_rules: list[dict[str, str]] = []
+    for b in blocks:
+        enabled = b.get("enabled", "")
+        action = b.get("action", "")
+        if enabled not in ("yes", "sí", "si"):
+            continue
+        if not (action.startswith("allow") or action.startswith("permitir")):
+            continue
+        proto = (b.get("proto") or "Any").upper()
+        port = b.get("port") or "Any"
+        to_val = f"{port}/{proto}" if port.lower() not in ("any", "cualquiera") else proto
+        allow_rules.append(
+            {
+                "to": to_val,
+                "action": "ALLOW IN",
+                "from": b.get("remote") or "Any",
+                "comment": b.get("name") or "",
+                "profile": b.get("profile") or "",
+            }
+        )
+
+    return allow_rules[:limit], len(allow_rules)
+
+
+def parse_defender_json(raw: str | None, state: str = "ok") -> dict[str, Any]:
+    """Parsea la salida JSON de `Get-MpComputerStatus`."""
+    result: dict[str, Any] = {
+        "checked": False,
+        "available": False,
+        "antivirus_enabled": None,
+        "realtime_enabled": None,
+        "service_enabled": None,
+        "antispyware_enabled": None,
+        "signature_age_days": None,
+        "quick_scan_age_days": None,
+        "raw": (raw or "").strip(),
+    }
+    if state != "ok" or not raw or not raw.strip():
+        return result
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return result
+    if not isinstance(parsed, dict):
+        return result
+
+    def _opt_bool(key: str) -> bool | None:
+        v = parsed.get(key)
+        return bool(v) if isinstance(v, bool) else None
+
+    def _opt_int(key: str) -> int | None:
+        v = parsed.get(key)
+        try:
+            return int(v) if v is not None else None
+        except (ValueError, TypeError):
+            return None
+
+    result.update(
+        {
+            "checked": True,
+            "available": True,
+            "antivirus_enabled": _opt_bool("AntivirusEnabled"),
+            "realtime_enabled": _opt_bool("RealTimeProtectionEnabled"),
+            "service_enabled": _opt_bool("AMServiceEnabled"),
+            "antispyware_enabled": _opt_bool("AntispywareEnabled"),
+            "signature_age_days": _opt_int("AntivirusSignatureAge"),
+            "quick_scan_age_days": _opt_int("QuickScanAge"),
+        }
+    )
+    return result
+
+
+def parse_ps_processes_json(
+    raw: str | None, total_ram_bytes: int | None = None
+) -> list[dict[str, Any]]:
+    if not raw or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    items = [parsed] if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    total_mb = (total_ram_bytes / (1024 * 1024)) if total_ram_bytes else None
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ws_bytes = item.get("WorkingSet64") or 0
+        mem_mb = round(float(ws_bytes) / (1024 * 1024), 1)
+        mem_pct = round((mem_mb / total_mb) * 100.0, 1) if total_mb and total_mb > 0 else 0.0
+        cpu_val = item.get("CPU")
+        cpu_num = round(float(cpu_val), 1) if isinstance(cpu_val, (int, float)) else 0.0
+        rows.append(
+            {
+                "user": str(item.get("UserName") or "—"),
+                "pid": int(item.get("Id") or 0),
+                "cpu": cpu_num,
+                "mem": mem_pct,
+                "mem_mb": mem_mb,
+                "cmd": str(item.get("ProcessName") or "?"),
+            }
+        )
+    rows.sort(key=lambda r: (r["cpu"], r["mem_mb"]), reverse=True)
+    return rows[:20]
+
+
+def procs_from_tasklist(
+    tasklist_rows: list[dict[str, Any]], total_ram_bytes: int | None = None
+) -> list[dict[str, Any]]:
+    total_mb = (total_ram_bytes / (1024 * 1024)) if total_ram_bytes else None
+    rows: list[dict[str, Any]] = []
+    for item in tasklist_rows:
+        mem_mb = float(item.get("mem_mb") or 0.0)
+        mem_pct = round((mem_mb / total_mb) * 100.0, 1) if total_mb and total_mb > 0 else 0.0
+        rows.append(
+            {
+                "user": item.get("session") or "—",
+                "pid": int(item.get("pid") or 0),
+                "cpu": 0.0,
+                "mem": mem_pct,
+                "mem_mb": mem_mb,
+                "cmd": str(item.get("cmd") or "?"),
+            }
+        )
+    rows.sort(key=lambda r: r["mem_mb"], reverse=True)
+    return rows[:20]
+
+
+def collect_registry_run_entries(
+    baseline: dict[str, Any],
+    *,
+    winreg_module: Any = None,
+) -> list[dict[str, Any]]:
+    """Lee claves Run / RunOnce en modo estrictamente solo lectura (`KEY_READ`)."""
+    reg = winreg_module
+    if reg is None:
+        if os.name != "nt":
+            return []
+        try:
+            import winreg as reg  # type: ignore[no-redef]
+        except ImportError:
+            return []
+
+    known_names = {str(n).lower() for n in baseline.get("windows_run_entries", [])}
+    targets = [
+        ("HKCU", reg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"),
+        ("HKCU", reg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "RunOnce"),
+        ("HKLM", reg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"),
+        ("HKLM", reg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "RunOnce"),
+        (
+            "HKLM",
+            reg.HKEY_LOCAL_MACHINE,
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+            "Run (WOW64)",
+        ),
+    ]
+    entries: list[dict[str, Any]] = []
+    for hive_label, hive_const, subkey, key_label in targets:
+        try:
+            with reg.OpenKey(hive_const, subkey, 0, reg.KEY_READ) as handle:
+                idx = 0
+                while True:
+                    try:
+                        name, value, _vtype = reg.EnumValue(handle, idx)
+                    except OSError:
+                        break
+                    idx += 1
+                    cmd = str(value)
+                    entries.append(
+                        {
+                            "hive": hive_label,
+                            "key": key_label,
+                            "name": str(name),
+                            "command": cmd,
+                            "suspicious": bool(WINDOWS_SUSPICIOUS_RE.search(cmd)),
+                            "known": str(name).lower() in known_names,
+                        }
+                    )
+        except OSError:
+            continue
+    entries.sort(key=lambda e: (0 if e["suspicious"] else 1, e["hive"], e["name"].lower()))
+    return entries
+
+
+def collect_startup_folder(baseline: dict[str, Any]) -> tuple[list[str], list[str]]:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return [], []
+    startup_dir = os.path.join(
+        appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"
+    )
+    try:
+        items = sorted(
+            f
+            for f in os.listdir(startup_dir)
+            if f.lower() != "desktop.ini"
+        )
+    except OSError:
+        items = []
+    base = {str(x).lower() for x in baseline.get("windows_startup_files", [])}
+    extra = [x for x in items if x.lower() not in base]
+    return items, extra
+
+
+def parse_schtasks_csv(
+    raw: str | None,
+    baseline: dict[str, Any],
+    *,
+    limit: int = 50,
+) -> tuple[list[dict[str, Any]], int]:
+    """Parsea `schtasks /Query /FO CSV /V` (EN + ES), filtrando tareas de Microsoft y deshabilitadas."""
+    if not raw or not raw.strip():
+        return [], 0
+
+    known_tasks = {str(t).lower() for t in baseline.get("windows_scheduled_tasks", [])}
+    seen: set[str] = set()
+    tasks: list[dict[str, Any]] = []
+
+    reader = csv.DictReader(io.StringIO(raw))
+    for row in reader:
+        if not row:
+            continue
+
+        def pick(*keys: str) -> str:
+            for k in keys:
+                if k in row and row[k] is not None:
+                    return str(row[k]).strip()
+            for rk, rv in row.items():
+                if not rk or rv is None:
+                    continue
+                rkl = rk.strip().lower()
+                for k in keys:
+                    if rkl == k.lower() or rkl.startswith(k.lower()[:12]):
+                        return str(rv).strip()
+            return ""
+
+        name = pick("TaskName", "Nombre de tarea")
+        if not name or name in ("TaskName", "Nombre de tarea"):
+            continue
+        if name in seen:
+            continue
+        # Excluir tareas integradas de Microsoft
+        if name.lower().startswith("\\microsoft\\"):
+            continue
+
+        status = pick("Status", "Estado")
+        if status.lower() in ("disabled", "deshabilitado", "deshabilitada"):
+            continue
+
+        cmd = pick("Task To Run", "Tarea que se ejecutará", "Tarea que se ejecutar")
+        author = pick("Author", "Autor")
+        run_as = pick("Run As User", "Ejecutar como usuario")
+        seen.add(name)
+
+        tasks.append(
+            {
+                "name": name,
+                "status": status or "Ready",
+                "command": cmd,
+                "author": author,
+                "run_as": run_as,
+                "suspicious": bool(WINDOWS_SUSPICIOUS_RE.search(cmd)),
+                "known": name.lower() in known_tasks,
+            }
+        )
+
+    tasks.sort(key=lambda t: (0 if t["suspicious"] else 1, t["name"].lower()))
+    return tasks[:limit], len(tasks)
+
+
+def parse_winget_upgrade(raw: str | None, state: str = "ok") -> dict[str, Any]:
+    """Parsea la tabla de texto de `winget upgrade` (EN + ES)."""
+    if state != "ok" or raw is None:
+        return {
+            "manager": "winget",
+            "checked": False,
+            "upgradable": None,
+            "list": [],
+            "total_truncated": False,
+        }
+
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    sep_idx = -1
+    for i, ln in enumerate(lines):
+        if re.match(r"^\s*-{10,}\s*$", ln):
+            sep_idx = i
+            break
+
+    if sep_idx == -1:
+        return {
+            "manager": "winget",
+            "checked": True,
+            "upgradable": 0,
+            "list": [],
+            "total_truncated": False,
+        }
+
+    parsed: list[dict[str, str]] = []
+    for ln in lines[sep_idx + 1 :]:
+        s = ln.strip()
+        if not s:
+            continue
+        low = s.lower()
+        if (
+            re.match(r"^\d+\s+(?:upgrades?|actualizacion)", low)
+            or low.startswith(("the following", "los siguientes", "no installed"))
+            or "explicit targeting" in low
+            or "destino explícito" in low
+        ):
+            break
+        parts = re.split(r"\s{2,}", s)
+        if len(parts) >= 4:
+            name = parts[0]
+            pkg_id = parts[1]
+            cur_ver = parts[2]
+            new_ver = parts[3]
+            source = parts[4] if len(parts) >= 5 else "winget"
+            parsed.append(
+                {
+                    "name": name,
+                    "repo": source,
+                    "id": pkg_id,
+                    "current_version": cur_ver,
+                    "new_version": new_ver,
+                    "arch": pkg_id,
+                    "raw": s,
+                }
+            )
+        else:
+            # Fallback por tokens desde la derecha: ... <id> <version> <available> [source]
+            toks = s.split()
+            if len(toks) >= 4:
+                source = toks[-1] if toks[-1].lower() in ("winget", "msstore") else "winget"
+                offset = 1 if source == toks[-1] and len(toks) >= 5 else 0
+                new_ver = toks[-1 - offset]
+                cur_ver = toks[-2 - offset]
+                pkg_id = toks[-3 - offset]
+                name = " ".join(toks[: -3 - offset]) or pkg_id
+                parsed.append(
+                    {
+                        "name": name,
+                        "repo": source,
+                        "id": pkg_id,
+                        "current_version": cur_ver,
+                        "new_version": new_ver,
+                        "arch": pkg_id,
+                        "raw": s,
+                    }
+                )
+
+    return {
+        "manager": "winget",
+        "checked": True,
+        "upgradable": len(parsed),
+        "list": parsed[:150],
+        "total_truncated": len(parsed) > 150,
+    }
+
+
+def build_findings(
+    *,
+    baseline: dict[str, Any],
+    baseline_meta: dict[str, Any],
+    lst: list[dict[str, Any]] | None,
+    est: list[dict[str, Any]] | None,
+    remote_access: dict[str, Any],
+    firewall: dict[str, Any],
+    defender: dict[str, Any],
+    files_info: dict[str, Any],
+    updates: dict[str, Any],
+    skipped: list[str],
+    errors: list[str],
+) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+
+    def add(
+        sev: str,
+        category: str,
+        title: str,
+        msg: str,
+        explain: str,
+        action: str,
+    ) -> None:
+        findings.append(
+            {
+                "sev": sev,
+                "category": category,
+                "title": title,
+                "msg": msg,
+                "explain": explain,
+                "action": action,
+            }
+        )
+
+    if not baseline_meta["loaded"]:
+        add(
+            "info",
+            "sistema",
+            "Sin archivo de línea base personalizado",
+            f"Usando valores genéricos; no existe {baseline_meta['path']}",
+            "Sin una línea base propia del equipo, programas legítimos de inicio o puertos habituales pueden aparecer como novedades.",
+            "Ejecuta `python src\\collector.py --init-baseline` y revisa el JSON generado.",
+        )
+
+    # Puertos críticos de acceso remoto (RDP 3389, OpenSSH 22, SMB 445)
+    for pinfo in remote_access.get("ports", []):
+        port = pinfo["port"]
+        name = pinfo["name"]
+        _, flag_key = REMOTE_ACCESS_PORTS[port]
+        if (
+            pinfo.get("exposed_network")
+            and baseline.get(flag_key, True)
+            and port not in set(baseline["expected_public_tcp_ports"])
+        ):
+            add(
+                "alta",
+                "ssh",
+                f"Puerto de acceso remoto {name} ({port}) expuesto a la red",
+                f"tcp/{port} ({pinfo.get('proc') or '?'}) escuchando en {pinfo.get('addr') or 'red'}.",
+                f"Exponer {name} (puerto {port}) hacia la red aumenta el riesgo de intrusión lateral o ataques de fuerza bruta si no lo necesitas activo.",
+                f"Verifica el servicio con `netstat -ano | findstr :{port}` y revisa las reglas entrantes en Windows Defender Firewall.",
+            )
+
+    # Otros puertos en escucha fuera de línea base
+    for row in lst or []:
+        if row["proto"] == "tcp" and row["scope"] == "red" and row["port"] in REMOTE_ACCESS_PORTS:
+            continue
+        if row["expected"]:
+            continue
+        if row["scope"] == "red":
+            if not row["proc"]:
+                add(
+                    "info",
+                    "red",
+                    f"Puerto de red {row['proto']}/{row['port']} sin proceso identificable",
+                    f"Puerto {row['proto']}/{row['port']} en {row['addr']} (PID {row.get('pid')}).",
+                    "El puerto escucha en interfaces de red, pero no pudo asociarse al nombre del proceso con los permisos actuales.",
+                    f"Ejecuta `netstat -ano | findstr :{row['port']}` y consulta el PID en el Administrador de tareas.",
+                )
+            else:
+                add(
+                    "alta",
+                    "red",
+                    f"Puerto nuevo expuesto a la red: {row['proto']}/{row['port']}",
+                    f"{row['proto']}/{row['port']} ({row['proc']}, PID {row.get('pid')}) escuchando en {row['addr']}.",
+                    "Un servicio enlazado a todas las interfaces o a la LAN puede ser alcanzado por otros equipos si el firewall lo permite.",
+                    f"Inspecciona el proceso con `tasklist /FI \"PID eq {row.get('pid')}\"` y revisa las reglas con `netsh advfirewall firewall show rule name=all dir=in`.",
+                )
+        elif row["proto"] == "tcp":
+            sev = "media" if row["proc"] else "info"
+            add(
+                sev,
+                "red",
+                f"Puerto local fuera de línea base: tcp/{row['port']}",
+                f"tcp/{row['port']} ({row['proc'] or 'PID ' + str(row.get('pid'))}) escuchando en {row['addr']}.",
+                "Aunque solo escucha en loopback (127.0.0.1/::1), conviene confirmar qué aplicación local abrió este puerto.",
+                f"Comprueba el proceso con `tasklist /FI \"PID eq {row.get('pid')}\"`.",
+            )
+
+    # Conexiones salientes no habituales
+    for conn in est or []:
+        if not conn["known"]:
+            add(
+                "media",
+                "red",
+                f"Conexión saliente a IP no habitual ({conn['proc'] or 'PID ' + str(conn.get('pid'))})",
+                f"{conn['proto']} {conn['local']} -> {conn['peer']} ({conn['proc'] or '?'})",
+                "Una conexión establecida hacia una dirección fuera de tus prefijos conocidos o navegadores habituales conviene comprobarla.",
+                f"Revisa la conexión con `netstat -ano | findstr {conn['peer_ip']}` y verifica el ejecutable en el Administrador de tareas.",
+            )
+
+    # Windows Defender Firewall
+    if firewall.get("checked"):
+        disabled_profiles = [
+            p["name"] for p in firewall.get("profiles", []) if p.get("state") == "off"
+        ]
+        if disabled_profiles:
+            add(
+                "alta",
+                "firewall",
+                "Windows Defender Firewall desactivado en perfil(es): " + ", ".join(disabled_profiles),
+                f"Perfiles con Estado OFF/DESACTIVADO: {', '.join(disabled_profiles)}.",
+                "Tener uno o más perfiles del cortafuegos desactivados deja expuestos los puertos locales frente a la red actual.",
+                "Comprueba el estado detallado con `netsh advfirewall show allprofiles`.",
+            )
+        elif firewall.get("defaults", {}).get("incoming") == "allow":
+            add(
+                "alta",
+                "firewall",
+                "Política entrante permisiva en Windows Defender Firewall",
+                f"Directiva detectada: {firewall['defaults'].get('raw')}",
+                "Permitir por defecto el tráfico entrante debilita el filtrado frente a servicios recién iniciados.",
+                "Revisa las directivas con `netsh advfirewall show allprofiles`.",
+            )
+
+    # Windows Defender Antivirus
+    if defender.get("checked"):
+        if defender.get("realtime_enabled") is False or defender.get("antivirus_enabled") is False:
+            add(
+                "alta",
+                "firewall",
+                "Protección en tiempo real de Windows Defender desactivada",
+                f"AntivirusEnabled={defender.get('antivirus_enabled')}, RealTimeProtectionEnabled={defender.get('realtime_enabled')}.",
+                "Sin protección en tiempo real activa (salvo que uses otro antivirus gestionado), el equipo queda más expuesto a malware.",
+                "Verifica el estado en Seguridad de Windows o con `powershell -Command \"Get-MpComputerStatus\"`.",
+            )
+        elif (
+            defender.get("signature_age_days") is not None
+            and defender["signature_age_days"] > 7
+        ):
+            add(
+                "media",
+                "firewall",
+                f"Firmas de Windows Defender desactualizadas ({defender['signature_age_days']} días)",
+                f"AntivirusSignatureAge = {defender['signature_age_days']} días.",
+                "Mantener actualizadas las definiciones de virus permite detectar amenazas recientes.",
+                "Comprueba Windows Update o ejecuta `powershell -Command \"Get-MpComputerStatus | Select AntivirusSignatureLastUpdated\"`.",
+            )
+
+    # Persistencia: Registro Run / RunOnce
+    for entry in files_info.get("run_entries", []):
+        if entry["suspicious"]:
+            add(
+                "alta",
+                "persistencia",
+                f"Entrada sospechosa en Registro ({entry['hive']}\\{entry['key']}): {entry['name']}",
+                f"{entry['hive']}\\{entry['key']} -> {entry['name']} = {entry['command']}",
+                "El comando de inicio automático contiene patrones frecuentes en scripts ofuscados o de persistencia (PowerShell codificado, cmd /c, mshta, wscript, %TEMP%, curl o certutil).",
+                f"Inspecciona la clave en solo lectura con `reg query \"{entry['hive']}\\Software\\Microsoft\\Windows\\CurrentVersion\\{entry['key'].split()[0]}\" /v \"{entry['name']}\"`.",
+            )
+        elif not entry["known"]:
+            add(
+                "media",
+                "persistencia",
+                f"Entrada nueva en Registro ({entry['hive']}\\{entry['key']}): {entry['name']}",
+                f"{entry['name']} = {entry['command']}",
+                "Los programas listados en claves Run/RunOnce se inician automáticamente al arrancar Windows o iniciar sesión.",
+                "Confirma si corresponde a una aplicación que instalaste; si es legítima, añádela a `windows_run_entries` en tu línea base.",
+            )
+
+    # Persistencia: Carpeta Startup
+    if files_info.get("autostart_extra"):
+        add(
+            "media",
+            "persistencia",
+            "Archivos nuevos en la carpeta Inicio de usuario (Startup)",
+            "Elementos fuera de línea base: " + ", ".join(files_info["autostart_extra"]),
+            "Cualquier acceso directo o script en la carpeta Startup se ejecuta automáticamente al iniciar tu sesión.",
+            "Inspecciona el destino de cada archivo en `%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup`.",
+        )
+
+    # Persistencia: Tareas programadas
+    for task in files_info.get("scheduled_tasks", []):
+        if task["suspicious"]:
+            add(
+                "alta",
+                "persistencia",
+                f"Tarea programada con comando sospechoso: {task['name']}",
+                f"Acción: {task['command']} (Usuario: {task['run_as'] or '?'})",
+                "La acción de la tarea programada incluye comandos de descarga o ejecución encadenada frecuentemente abusados para persistencia.",
+                f"Inspecciona el detalle completo con `schtasks /Query /TN \"{task['name']}\" /FO LIST /V`.",
+            )
+        elif not task["known"]:
+            add(
+                "media",
+                "persistencia",
+                f"Tarea programada activa fuera de línea base: {task['name']}",
+                f"Acción: {task['command'] or '(sin comando)'}",
+                "Las tareas programadas fuera de \\Microsoft\\ permiten ejecuciones periódicas automáticas.",
+                f"Comprueba su origen con `schtasks /Query /TN \"{task['name']}\" /FO LIST /V`.",
+            )
+
+    # Actualizaciones winget
+    if updates.get("upgradable"):
+        add(
+            "baja",
+            "paquetes",
+            f"{updates['upgradable']} actualización(es) disponibles en winget",
+            f"winget informa {updates['upgradable']} paquete(s) con versión más reciente.",
+            "Mantener las aplicaciones al día corrige fallos de seguridad conocidos en software de escritorio.",
+            "Consulta los detalles en la pestaña Resumen o con `winget upgrade`.",
+        )
+
+    for err in errors:
+        add(
+            "info",
+            "sistema",
+            "Comprobación no completada",
+            err,
+            "Una herramienta nativa de Windows devolvió un error; los datos de esa área pueden estar incompletos.",
+            "Prueba el comando manualmente en PowerShell para ver el detalle completo.",
+        )
+    if skipped:
+        add(
+            "info",
+            "sistema",
+            f"{len(skipped)} comprobación(es) omitidas o restringidas",
+            "Omitidas: " + "; ".join(skipped),
+            "El colector nunca solicita elevación UAC de forma automática; ciertas consultas de Defender, tareas o herramientas opcionales como winget pueden requerir permisos adicionales o no estar instaladas.",
+            "Abre el bloque de ayuda de Permisos de Administrador en el panel para saber cómo generar un informe puntual con privilegios si lo necesitas.",
+        )
+
+    return sort_findings(findings)
+
+
+def init_baseline(
+    *,
+    baseline_path: str | None,
+    panel_port: int,
+    force: bool,
+) -> int:
+    _user, home, is_admin = get_target_user()
+    target = (
+        os.path.expanduser(baseline_path)
+        if baseline_path
+        else default_baseline_path(home, for_windows=True)
+    )
+    if os.path.exists(target) and not force:
+        print(
+            f"Ya existe una línea base en {target}. Usa --force si deseas sobrescribirla.",
+            file=sys.stderr,
+        )
+        return 1
+
+    runner = WindowsRunner(is_admin=is_admin)
+    empty_base = normalize_baseline({})
+    tl_raw, _ = runner.run(["tasklist", "/FO", "CSV", "/NH"], record_error=False)
+    pid_map, _ = parse_tasklist_csv(tl_raw)
+    ns_raw, _ = runner.run(["netstat", "-ano"], record_error=False)
+    lst, _ = parse_netstat_ano(ns_raw, pid_map, empty_base, panel_port)
+    lst = lst or []
+
+    run_entries = collect_registry_run_entries(empty_base)
+    startup_files, _ = collect_startup_folder(empty_base)
+    st_raw, _ = runner.run(
+        ["schtasks", "/Query", "/FO", "CSV", "/V"],
+        timeout=30,
+        skip_on_error=True,
+        record_error=False,
+    )
+    sched_tasks, _ = parse_schtasks_csv(st_raw, empty_base)
+
+    remote = build_remote_access_summary(lst)
+    local_tcp = sorted(
+        {
+            r["port"]
+            for r in lst
+            if r["scope"] == "local"
+            and r["proto"] == "tcp"
+            and r["port"] != panel_port
+        }
+    )
+    public_tcp = sorted(
+        {
+            r["port"]
+            for r in lst
+            if r["scope"] == "red"
+            and r["proto"] == "tcp"
+            and r["port"] not in REMOTE_ACCESS_PORTS
+        }
+    )
+    public_udp = sorted(
+        {r["port"] for r in lst if r["scope"] == "red" and r["proto"] == "udp"}
+    )
+    public_udp_procs = sorted(
+        {
+            r["proc"]
+            for r in lst
+            if r["scope"] == "red" and r["proto"] == "udp" and r["proc"]
+        }
+    )
+    clean_run = sorted({e["name"] for e in run_entries if not e["suspicious"]})
+    clean_tasks = sorted({t["name"] for t in sched_tasks if not t["suspicious"]})
+
+    generated: dict[str, Any] = {
+        "os": "windows",
+        "expect_rdp_disabled": not bool(remote["rdp_listening"]),
+        "expect_ssh_disabled": not bool(remote["ssh_listening"]),
+        "expect_smb_disabled": not bool(remote["smb_exposed"]),
+        "expected_local_tcp_ports": local_tcp,
+        "expected_local_processes": [],
+        "expected_public_tcp_ports": public_tcp,
+        "expected_public_udp_ports": public_udp,
+        "expected_public_udp_ranges": [],
+        "expected_public_udp_processes": public_udp_procs,
+        "known_peer_prefixes": list(DEFAULT_BASELINE["known_peer_prefixes"]),
+        "browsers": ["msedge.exe", "chrome.exe", "firefox.exe", "brave.exe"],
+        "browser_ports": list(DEFAULT_BASELINE["browser_ports"]),
+        "windows_run_entries": clean_run,
+        "windows_startup_files": startup_files,
+        "windows_scheduled_tasks": clean_tasks,
+    }
+
+    write_private_json(target, generated)
+    print(f"Línea base inicial (Windows) creada en: {target}")
+    print(
+        f"  Acceso remoto detectado en red: RDP={bool(remote['rdp_listening'])} · SSH={bool(remote['ssh_listening'])} · SMB={bool(remote['smb_exposed'])}"
+    )
+    print(
+        f"  Puertos locales TCP: {len(local_tcp)} · Puertos red TCP/UDP: {len(public_tcp)}/{len(public_udp)}"
+    )
+    print(
+        f"  Registro Run: {len(clean_run)} · Inicio Startup: {len(startup_files)} · Tareas no-Microsoft: {len(clean_tasks)}"
+    )
+    print("Revisa el archivo manualmente para confirmar que todo lo registrado es legítimo.")
+    return 0
+
+
+def run_audit(
+    *,
+    baseline_path: str | None,
+    output_dir: str | None,
+    panel_port: int,
+) -> int:
+    user, home, is_admin = get_target_user()
+    target_baseline = (
+        os.path.expanduser(baseline_path)
+        if baseline_path
+        else default_baseline_path(home, for_windows=True)
+    )
+    target_dir = (
+        os.path.expanduser(output_dir)
+        if output_dir
+        else default_output_dir(home, for_windows=True)
+    )
+    ensure_private_dir(target_dir)
+
+    try:
+        baseline, baseline_meta = load_baseline(
+            target_baseline, explicit=bool(baseline_path)
+        )
+    except Exception as exc:
+        print(f"Error al cargar línea base: {exc}", file=sys.stderr)
+        return 2
+
+    runner = WindowsRunner(is_admin=is_admin)
+    total_ram = get_total_memory_bytes()
+
+    # Procesos y mapeo PID -> proceso
+    tl_raw, _ = runner.run(["tasklist", "/FO", "CSV", "/NH"], label="tasklist /FO CSV /NH")
+    pid_map, tl_rows = parse_tasklist_csv(tl_raw)
+
+    ps_procs_cmd = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+        "Get-Process | Sort-Object -Property CPU -Descending | Select-Object -First 20 ProcessName,Id,CPU,WorkingSet64 | ConvertTo-Json -Compress",
+    ]
+    ps_procs_raw, ps_procs_state = runner.run(
+        ps_procs_cmd,
+        label="PowerShell Get-Process",
+        timeout=15,
+        record_error=False,
+    )
+    procs = (
+        parse_ps_processes_json(ps_procs_raw, total_ram)
+        if ps_procs_state == "ok"
+        else []
+    )
+    if not procs:
+        procs = procs_from_tasklist(tl_rows, total_ram)
+
+    # Red: puertos en escucha y conexiones establecidas
+    ns_raw, _ = runner.run(["netstat", "-ano"], label="netstat -ano", timeout=20)
+    lst, est = parse_netstat_ano(ns_raw, pid_map, baseline, panel_port)
+    remote_access = build_remote_access_summary(lst)
+
+    # Servicios activos (conteo rápido de solo lectura)
+    sc_raw, sc_state = runner.run(
+        ["sc", "query", "type=", "service", "state=", "active"],
+        label="sc query",
+        timeout=15,
+        record_error=False,
+    )
+    running_count = (
+        len(re.findall(r"^SERVICE_NAME:", sc_raw, re.MULTILINE))
+        if sc_state == "ok" and sc_raw
+        else None
+    )
+
+    # Windows Defender Firewall
+    fw_raw, fw_state = runner.run(
+        ["netsh", "advfirewall", "show", "allprofiles"],
+        label="netsh advfirewall show allprofiles",
+        timeout=20,
+    )
+    firewall = parse_netsh_profiles(fw_raw, fw_state)
+    if firewall["checked"]:
+        rules_raw, rules_state = runner.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in"],
+            label="netsh advfirewall rules",
+            timeout=25,
+            skip_on_error=True,
+            record_error=False,
+        )
+        if rules_state == "ok" and rules_raw:
+            parsed_rules, rules_total = parse_netsh_inbound_rules(rules_raw, limit=40)
+            firewall["rules"] = parsed_rules
+            firewall["rules_total"] = rules_total
+
+    # Windows Defender Antivirus (solo lectura, opcional)
+    def_cmd = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+        "Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AMServiceEnabled,AntispywareEnabled,AntivirusSignatureAge,QuickScanAge | ConvertTo-Json -Compress",
+    ]
+    def_raw, def_state = runner.run(
+        def_cmd,
+        label="PowerShell Get-MpComputerStatus (Windows Defender)",
+        timeout=15,
+        skip_on_error=True,
+    )
+    defender = parse_defender_json(def_raw, def_state)
+
+    # Persistencia: Registro Run/RunOnce + Startup + Tareas programadas
+    run_entries = collect_registry_run_entries(baseline)
+    startup_files, startup_extra = collect_startup_folder(baseline)
+    st_raw, _ = runner.run(
+        ["schtasks", "/Query", "/FO", "CSV", "/V"],
+        label="schtasks /Query /FO CSV /V",
+        timeout=30,
+        skip_on_error=True,
+    )
+    sched_tasks, sched_total = parse_schtasks_csv(st_raw, baseline, limit=50)
+
+    files_info = {
+        "run_entries": run_entries,
+        "autostart": startup_files,
+        "autostart_extra": startup_extra,
+        "scheduled_tasks": sched_tasks,
+        "scheduled_tasks_total": sched_total,
+        "systemd_user": [],
+        "systemd_user_extra": [],
+        "systemd_user_missing": [],
+        "launchers": [],
+        "local_bin": [],
+    }
+
+    # Actualizaciones winget (solo si existe en PATH)
+    if shutil.which("winget"):
+        wg_raw, wg_state = runner.run(
+            ["winget", "upgrade", "--accept-source-agreements", "--disable-interactivity"],
+            label="winget upgrade",
+            timeout=25,
+            ok_codes=(0,),
+            skip_on_error=True,
+        )
+        updates = parse_winget_upgrade(wg_raw, wg_state)
+    else:
+        runner.skipped.append("winget upgrade (winget no está disponible en PATH)")
+        updates = parse_winget_upgrade(None, "skipped")
+
+    findings = build_findings(
+        baseline=baseline,
+        baseline_meta=baseline_meta,
+        lst=lst,
+        est=est,
+        remote_access=remote_access,
+        firewall=firewall,
+        defender=defender,
+        files_info=files_info,
+        updates=updates,
+        skipped=runner.skipped,
+        errors=runner.errors,
+    )
+
+    status = compute_status(findings, runner.skipped, runner.errors)
+    score = compute_health_score(findings, runner.skipped, runner.errors)
+
+    ssh_compat = {
+        "listening22": remote_access["ssh_listening"],
+        "rdp_listening3389": remote_access["rdp_listening"],
+        "smb_exposed445": remote_access["smb_exposed"],
+        "accepted": None,
+        "failed": None,
+        "authorized_keys_bytes": None,
+        "authorized_keys_count": 0,
+        "window_days": 7,
+    }
+
+    now = datetime.now()
+    data: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "os": "windows",
+        "os_detail": detect_os_detail(),
+        "ts": now.isoformat(timespec="seconds"),
+        "host": socket.gethostname(),
+        "user": user,
+        "is_root": is_admin,
+        "is_admin": is_admin,
+        "status": status,
+        "score": score,
+        "baseline": baseline_meta,
+        "findings": findings,
+        "listening": lst or [],
+        "established": est or [],
+        "net_ok": lst is not None and est is not None,
+        "procs": procs,
+        "failed": [],
+        "running_count": running_count,
+        "cron": {"crontab": [], "cron_d": [], "cron_d_extra": [], "crontab_extra": []},
+        "remote_access": remote_access,
+        "ssh": ssh_compat,
+        "defender": defender,
+        "fail2ban": {
+            "checked": False,
+            "jail": "sshd",
+            "active": None,
+            "currently_failed": None,
+            "total_failed": None,
+            "currently_banned": None,
+            "total_banned": None,
+            "banned_ips": [],
+            "raw": "",
+        },
+        "updates": updates,
+        "apt": updates,
+        "firewall": firewall,
+        "ufw": firewall,
+        "files": files_info,
+        "skipped": runner.skipped,
+        "errors": runner.errors,
+    }
+
+    filename = now.strftime("audit-%Y-%m-%d_%H%M%S.json")
+    for fname in (filename, "latest.json"):
+        write_private_json(os.path.join(target_dir, fname), data)
+
+    non_info = sum(1 for f in findings if f["sev"] != "info")
+    print(
+        f"{status} (índice {score}/100): {non_info} hallazgo(s) relevantes ({len(findings)} total). Guardado en {os.path.join(target_dir, filename)}"
+    )
+    return 0
