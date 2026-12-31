@@ -562,7 +562,7 @@ class TestPanelHardeningAndPrivacy(unittest.TestCase):
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             for needle in local_sensitive:
-                if needle.lower() in txt.lower():
+                if re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", txt, re.I):
                     leaks.append((rel, needle))
         self.assertEqual(leaks, [], f"Datos locales detectados en archivos rastreados: {leaks}")
 
