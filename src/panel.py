@@ -474,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(ctx))
     url = f"http://127.0.0.1:{args.port}/"
     mode_tag = " [MODO DEMO]" if args.demo else ""
-    print(f"Linux Audit Panel{mode_tag} escuchando solo en {url}  (Ctrl+C para cerrar)")
+    print(f"HTML Audit Panel{mode_tag} escuchando solo en {url}  (Ctrl+C para cerrar)")
 
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()

@@ -2,17 +2,17 @@
 
 # HTML Audit Panel
 
-**Panel local de auditoría de seguridad multiplataforma (Linux y Windows): estrictamente de solo lectura y con cero dependencias externas.**
+**Panel local de auditoría de seguridad para Linux y Windows: estrictamente de solo lectura y con cero dependencias externas.**
 
 [![Demo en vivo](https://img.shields.io/badge/Demo_en_vivo-GitHub_Pages-0ea5e9?style=for-the-badge&logo=githubpages&logoColor=white)](https://danielalvalf.github.io/html-audit-panel/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](#inicio-rápido-en-linux)
-[![Plataformas](https://img.shields.io/badge/Plataformas-Linux_%7C_Windows-22c55e?style=for-the-badge)](#características-principales)
-[![Cero dependencias](https://img.shields.io/badge/Dependencias-Cero-10b981?style=for-the-badge)](#características-principales)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](#inicio-rápido-en-3-pasos)
+[![Plataformas](https://img.shields.io/badge/Plataformas-Linux_%7C_Windows-22c55e?style=for-the-badge)](#inicio-rápido-en-3-pasos)
+[![Cero dependencias](https://img.shields.io/badge/Dependencias-Cero-10b981?style=for-the-badge)](#modelo-de-seguridad)
 [![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 [English](README.md) · **Español**
 
-[Probar Demo Interactiva](https://danielalvalf.github.io/html-audit-panel/) · [Modelo de seguridad](#modelo-de-seguridad) · [Inicio rápido Linux](#inicio-rápido-en-linux) · [Inicio rápido Windows](#inicio-rápido-en-windows)
+[Probar Demo en vivo](https://danielalvalf.github.io/html-audit-panel/) · [Inicio rápido](#inicio-rápido-en-3-pasos) · [Modelo de seguridad](#modelo-de-seguridad) · [Guías avanzadas](#guías-avanzadas-y-referencia)
 
 </div>
 
@@ -20,7 +20,7 @@
 
 ## Vista previa
 
-Explora instantáneas sanitizadas de Linux y Windows directamente en tu navegador —sin instalar nada— en **[GitHub Pages](https://danielalvalf.github.io/html-audit-panel/)**.
+Prueba instantáneas sanitizadas de Linux y Windows directamente en tu navegador —sin instalar nada— en **[GitHub Pages](https://danielalvalf.github.io/html-audit-panel/)**.
 
 | Modo Linux (demo `Ubuntu 24.04`) | Modo Windows (demo `Windows 11`) |
 | :---: | :---: |
@@ -28,23 +28,34 @@ Explora instantáneas sanitizadas de Linux y Windows directamente en tu navegado
 
 ---
 
-## Características principales
+## Inicio rápido en 3 pasos
 
-- **Multiplataforma real (Linux + Windows):** arquitectura modular (`src/collectors/linux.py` y `src/collectors/windows.py`) con rutas nativas por plataforma y cero llamadas a módulos exclusivos del otro sistema operativo.
-- **Cero dependencias externas:** funciona únicamente con Python 3.10+ estándar y herramientas ya integradas en Linux (`ss`, `ps`, `systemctl`, `crontab`, `apt`, `ufw`, `fail2ban-client`, `journalctl`) o Windows (`netstat`, `tasklist`, `netsh`, `schtasks`, `winreg`, PowerShell opcional y `winget` opcional). Sin `pip install`, sin `node_modules` y sin peticiones a CDN externos.
-- **Estrictamente de solo lectura:** el colector jamás modifica configuraciones, claves del Registro, servicios ni reglas del cortafuegos. Solo inspecciona y guarda instantáneas privadas en JSON con su índice de postura (`0–100`).
-- **Línea base externa y personalizable:**
-  - Linux: `~/.config/linux-audit-panel/baseline.json` (permisos `0600`).
-  - Windows: `%LOCALAPPDATA%\linux-audit-panel\baseline.json`.
-  - Incluye `--init-baseline` para generar una línea base limpia adaptada a tu equipo actual.
-- **Hallazgos didácticos:** cada hallazgo clasificado por severidad (`Alta`, `Media`, `Baja`, `Info`) muestra explicación en español claro (*qué significa*), comprobación sugerida de solo lectura (*qué revisar*) y el detalle técnico exacto.
-- **Panel SOC + Sentinel Didáctico adaptativo:**
-  - Tema oscuro por defecto con selector manual Oscuro/Claro en `localStorage`.
-  - Cabecera de postura con anillo SVG de índice (`0–100`), frase resumen, filtros rápidos por severidad, ejecución con barra de progreso y exportación a **JSON** y **Markdown** en español.
-  - 6 pestañas dinámicas adaptadas al SO:
-    - **Linux:** `SSH (puerto 22)`, `Cortafuegos (UFW)`, `Fail2Ban`, `Lanzadores / systemd / Cron`, `Paquetes APT`, bloque desplegable `sudoers`.
-    - **Windows:** `RDP / SSH (3389 / 22)` (+ SMB 445), `Windows Defender Firewall`, `Windows Defender`, `Registro Run / Inicio / Tareas`, `Actualizaciones (winget)`, orientación de `Permisos de Administrador`.
-  - **Modo Demo interactivo con selector Linux / Windows:** incluye 6 instantáneas sanitizadas de Linux y 6 de Windows en `web/demo-data.json` para explorar ambos sistemas desde `--demo` o GitHub Pages.
+Sin `pip install`, sin `node_modules` y sin permisos de administrador — solo necesitas **Python 3.10+**.
+
+1. **Descarga el proyecto:** pulsa **Code → Download ZIP** y descomprime la carpeta (o ejecuta `git clone https://github.com/DanielAlvAlf/html-audit-panel.git`).
+2. **Arranca el panel:**
+   - **Windows:** haz doble clic en `start-windows.bat` *(o ejecuta `python src\panel.py` en PowerShell/CMD como usuario normal)*.
+   - **Linux:** ejecuta `./start-linux.sh` *(o `python3 src/panel.py` en una terminal sin `sudo`)*.
+   - *¿Quieres probarlo primero sin leer tu equipo?* Añade `--demo` (`./start-linux.sh --demo` o `python src\panel.py --demo`).
+3. **Audita con un clic:** tu navegador se abrirá automáticamente en `http://127.0.0.1:8765/`. Pulsa **«Ejecutar auditoría»** para ver tu índice de postura (`0–100`), hallazgos explicados en español y exportación a JSON o Markdown.
+
+<details>
+<summary><strong>¿No tienes Python 3.10+ instalado? (Guía rápida de 1 minuto)</strong></summary>
+
+Puedes comprobarlo ejecutando `python --version` (Windows) o `python3 --version` (Linux).
+
+- **Windows:**
+  - **Opción rápida (PowerShell o CMD):**
+    ```powershell
+    winget install Python.Python.3.12
+    ```
+  - **Instalador gráfico:** descárgalo desde [python.org/downloads](https://www.python.org/downloads/) y marca la casilla **"Add python.exe to PATH"** durante la instalación.
+- **Linux:** casi todas las distribuciones ya traen Python 3. Si faltara:
+  - Ubuntu / Debian: `sudo apt update && sudo apt install -y python3`
+  - Fedora: `sudo dnf install -y python3`
+  - Arch Linux: `sudo pacman -S python`
+
+</details>
 
 ---
 
@@ -52,83 +63,51 @@ Explora instantáneas sanitizadas de Linux y Windows directamente en tu navegado
 
 | Control | Implementación |
 | --- | --- |
-| **Solo lectura** | Ningún comando ni consulta del Registro (`winreg.KEY_READ`) altera el sistema. |
-| **Sin autoelevación** | En Linux usa `sudo -n` (no interactivo); en Windows nunca lanza UAC. Cualquier comprobación restringida se informa honestamente como **omitida**. |
-| **Almacenamiento privado** | En Linux, carpetas `0700` y archivos `0600` atómicos. En Windows, almacenamiento bajo `%LOCALAPPDATA%\linux-audit-panel\`. |
-| **Solo loopback** | `src/panel.py` escucha exclusivamente en `127.0.0.1` (nunca accesible desde la red). |
-| **Rechazo de privilegios elevados** | `src/panel.py` se niega a arrancar si corre como `root` (Linux) o como `Administrador` (Windows). |
-| **Anti-DNS rebinding y CSRF** | Valida estrictamente la cabecera `Host` (`127.0.0.1:<puerto>` / `localhost:<puerto>`) y `Origin`. |
-| **Autenticación por sesión** | Todos los endpoints `/api/*` exigen un token aleatorio por ejecución (`X-Token`) validado con `secrets.compare_digest`. |
-| **Cabeceras HTTP estrictas** | `Content-Security-Policy` sin `unsafe-inline` (`default-src 'none'; script-src 'self'; style-src 'self'; ...`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. |
-| **Anti path-traversal** | Lista blanca explícita de recursos estáticos y validación de `/api/report` con `urllib.parse.parse_qs` frente a la lista de informes permitidos. |
+| **Estrictamente de solo lectura** | Jamás modifica archivos, reglas de cortafuegos, servicios, tareas ni claves del Registro (`winreg.KEY_READ`). |
+| **Cero dependencias externas** | Solo biblioteca estándar de Python 3.10+ y herramientas nativas del sistema. Cero peticiones a CDN. |
+| **Sin autoelevación** | En Linux usa `sudo -n` (no interactivo) y en Windows nunca lanza UAC; cualquier comprobación restringida se muestra como **omitida**. |
+| **Solo local y sin privilegios** | `src/panel.py` escucha únicamente en `127.0.0.1` y rechaza arrancar como `root` (Linux) o `Administrador` (Windows). |
+| **Capa HTTP endurecida** | Valida `Host` y `Origin` (anti-DNS rebinding y CSRF), exige token aleatorio por sesión (`X-Token`), CSP estricta sin `unsafe-inline`, `X-Frame-Options: DENY` y lista blanca de recursos. |
+| **Almacenamiento privado** | Carpetas `0700` y archivos `0600` atómicos en Linux; `%LOCALAPPDATA%\linux-audit-panel\` en Windows. |
 
-Consulta [SECURITY.md](SECURITY.md) para detalles de política de seguridad y reporte responsable de vulnerabilidades.
+Consulta [SECURITY.md](SECURITY.md) para detalles de seguridad y reporte responsable de vulnerabilidades.
 
 ---
 
-## Estructura del proyecto
+## Guías avanzadas y referencia
 
-```text
-html-audit-panel/
-├── .github/workflows/
-│   └── pages.yml                     # Despliegue automático de web/ en GitHub Pages
-├── docs/screenshots/
-│   ├── demo-linux.png                # Captura del panel en modo Linux
-│   └── demo-windows.png              # Captura del panel en modo Windows
-├── src/
-│   ├── collector.py                  # CLI multiplataforma (--init-baseline, --baseline, --output-dir)
-│   ├── panel.py                      # Servidor HTTP local endurecido (127.0.0.1) y modo --demo
-│   └── collectors/
-│       ├── __init__.py               # Despacho de plataforma
-│       ├── common.py                 # Rutas nativas, índice 0-100, JSON privado, helpers
-│       ├── linux.py                  # Colector de solo lectura para Linux
-│       └── windows.py                # Colector de solo lectura para Windows
-├── tests/
-│   └── test_collectors_and_panel.py  # Pruebas unitarias (Windows EN/ES, Linux EN/ES y panel)
-├── web/
-│   ├── index.html                    # Interfaz desacoplada (sin scripts ni estilos inline)
-│   ├── styles.css                    # Tema SOC Oscuro/Claro sin CDN
-│   ├── app.js                        # Lógica adaptativa Linux/Windows, diffs, export y demo
-│   ├── demo-data.json                # Instantáneas sanitizadas de Linux y Windows
-│   └── favicon.svg                   # Icono local
-├── baseline.example.json             # Plantilla genérica multiplataforma
-├── README.md                         # Documentación en inglés
-├── README.es.md                      # Documentación en español
-├── SECURITY.md                       # Política de seguridad
-└── LICENSE                           # Licencia MIT
-```
+<details>
+<summary><strong>¿Qué comprueba HTML Audit Panel? (Linux y Windows)</strong></summary>
 
----
+- **Linux (`src/collectors/linux.py`):** puertos TCP/UDP en escucha y conexiones salientes (`ss`), SSH (puerto 22) y registros (`journalctl`), cortafuegos UFW, Fail2Ban (`sshd`), servicios `systemd` / lanzadores / Cron, procesos principales (`ps`) y actualizaciones pendientes de APT.
+- **Windows (`src/collectors/windows.py`):** puertos y mapeo PID → proceso (`netstat -ano` + `tasklist`), exposición de acceso remoto (`3389` RDP, `22` OpenSSH, `445` SMB), Windows Defender Firewall (`netsh advfirewall` en español e inglés), Windows Defender (`Get-MpComputerStatus`), claves de persistencia `Run`/`RunOnce` (`winreg.KEY_READ`) con detección de comandos sospechosos (`powershell -enc`, `mshta`, `certutil`, `%TEMP%`), carpeta Inicio, tareas programadas fuera de `\Microsoft\` (`schtasks`) y actualizaciones con `winget`.
+- **Interfaz SOC didáctica:** tema Oscuro/Claro, 6 pestañas adaptadas al SO, comparativa histórica entre instantáneas, explicación clara de cada hallazgo (*qué significa* y *qué revisar sin modificar el sistema*) y exportación a JSON y Markdown.
 
-## Inicio rápido en Linux
+</details>
+
+<details>
+<summary><strong>Línea base personalizada y detección de cambios (<code>--init-baseline</code>)</strong></summary>
+
+Genera una línea base privada de tus puertos y procesos habituales para que las auditorías posteriores destaquen únicamente novedades o desviaciones:
 
 ```bash
-git clone https://github.com/DanielAlvAlf/html-audit-panel.git
-cd html-audit-panel
-```
-
-### 1. Probar en Modo Demo (Linux + Windows sin leer tu equipo)
-
-```bash
-python3 src/panel.py --demo
-```
-
-### 2. Generar línea base y auditar tu equipo
-
-```bash
-# Crear línea base privada en ~/.config/linux-audit-panel/baseline.json (0600)
+# Linux (se guarda en ~/.config/linux-audit-panel/baseline.json con permisos 0600)
 python3 src/collector.py --init-baseline
-
-# Ejecutar primera auditoría (guarda en ~/.local/share/linux-audit-panel/)
 python3 src/collector.py
 
-# Abrir el panel gráfico local (solo 127.0.0.1, usuario normal sin sudo)
-python3 src/panel.py
+# Windows (se guarda en %LOCALAPPDATA%\linux-audit-panel\baseline.json)
+python src\collector.py --init-baseline
+python src\collector.py
 ```
 
-### 3. Comprobaciones completas con `sudoers` de solo lectura (opcional)
+Añade `--force` si deseas sobrescribir una línea base existente.
 
-Si quieres leer `ufw`, `fail2ban-client`, `journalctl -u ssh` y nombres de proceso de `root` en `ss` sin introducir contraseña, configura reglas mínimas de solo lectura (comprueba antes tus rutas con `which ss ufw fail2ban-client journalctl`):
+</details>
+
+<details>
+<summary><strong>Reglas opcionales <code>sudoers</code> de solo lectura (Linux) y nota de Administrador (Windows)</strong></summary>
+
+**Linux:** para leer `ufw`, `fail2ban-client`, `journalctl -u ssh` y nombres de procesos de `root` en `ss` sin introducir contraseña, configura reglas mínimas de solo lectura (verifica tus rutas con `which ss ufw fail2ban-client journalctl`):
 
 ```bash
 sudo visudo -f /etc/sudoers.d/linux-audit-panel
@@ -146,92 +125,45 @@ sudo visudo -f /etc/sudoers.d/linux-audit-panel
 
 Valida siempre la sintaxis con `sudo visudo -c`.
 
----
+**Windows:** `src/panel.py` rechaza ejecutarse como Administrador por seguridad. Si deseas una instantánea puntual con permisos elevados para comprobaciones restringidas, ejecuta únicamente `python src\collector.py` en una consola elevada y abre después `start-windows.bat` con tu usuario estándar.
 
-## Inicio rápido en Windows
+</details>
 
-Requisitos: **Python 3.10+** instalado y disponible en `PATH` (`python` o `py`).
+<details>
+<summary><strong>Opciones CLI, estructura del proyecto y pruebas automatizadas</strong></summary>
 
-### PowerShell (usuario estándar)
-
-```powershell
-git clone https://github.com/DanielAlvAlf/html-audit-panel.git
-cd html-audit-panel
-
-# 1. Probar en Modo Demo (con selector Linux / Windows)
-python src\panel.py --demo
-
-# 2. Crear tu línea base en %LOCALAPPDATA%\linux-audit-panel\baseline.json
-python src\collector.py --init-baseline
-
-# 3. Ejecutar tu primera auditoría (guarda en %LOCALAPPDATA%\linux-audit-panel\reports\)
-python src\collector.py
-
-# 4. Abrir el panel local en 127.0.0.1 (siempre como usuario estándar, nunca Administrador)
-python src\panel.py
-```
-
-### Símbolo del sistema (CMD)
-
-```cmd
-python src\collector.py --init-baseline
-python src\collector.py
-python src\panel.py
-```
-
-### Comprobaciones que realiza en Windows
-
-- **Puertos y conexiones (`netstat -ano` + `tasklist /FO CSV /NH`):** mapeo PID → proceso y detección de puertos de acceso remoto expuestos a red (`3389` RDP, `22` OpenSSH, `445` SMB) o IPs salientes no habituales.
-- **Windows Defender Firewall (`netsh advfirewall`):** soporta Windows en **español e inglés** (`Estado`/`State`, `ACTIVADO`/`ON`, `DESACTIVADO`/`OFF`), perfiles Dominio/Privado/Público y resumen de reglas entrantes activas.
-- **Windows Defender:** consulta en solo lectura mediante PowerShell (`Get-MpComputerStatus`) con degradación controlada si está restringido o no disponible.
-- **Procesos y servicios:** top procesos por CPU/memoria (`Get-Process` con respaldo en `tasklist`) y recuento de servicios activos (`sc query`).
-- **Persistencia:**
-  - Claves del Registro leídas con `winreg` (`KEY_READ` en `HKCU` y `HKLM` `Run` / `RunOnce`), detectando comandos sospechosos (`powershell -enc`, `cmd /c`, `mshta`, `wscript`, `%TEMP%`, `curl`, `certutil`).
-  - Carpeta Inicio del usuario (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`).
-  - Tareas programadas activas fuera de `\Microsoft\` (`schtasks /Query /FO CSV /V`).
-- **Actualizaciones (`winget upgrade`):** ejecutado solo si `winget` existe en `PATH` (si no está instalado, se marca limpiamente como omitido).
-- **Permisos:** detecta privilegios mediante `IsUserAnAdmin()`. `src/panel.py` rechaza ejecutarse como Administrador por seguridad; si deseas una instantánea puntual con privilegios elevados para consultas restringidas, ejecuta únicamente `python src\collector.py` en una terminal elevada y abre el panel después con tu usuario estándar.
-
----
-
-## Opciones CLI comunes (Linux y Windows)
-
+### Opciones CLI comunes
 ```bash
-# Regenerar línea base sobrescribiendo la existente
-python3 src/collector.py --init-baseline --force
-
-# Usar rutas personalizadas
 python3 src/collector.py --baseline /ruta/mi-baseline.json --output-dir /ruta/informes
-
-# Cambiar puerto del panel sin abrir navegador automáticamente
 python3 src/panel.py --port 8899 --no-browser
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web   # Previsualizar modo estático
 ```
 
----
-
-## Demostración interactiva en GitHub Pages
-
-**Demo en vivo:** [https://danielalvalf.github.io/html-audit-panel/](https://danielalvalf.github.io/html-audit-panel/)
-
-La web carga automáticamente `demo-data.json` en **Modo Demo** (datos de ejemplo sanitizados, sin información real de ningún equipo) con el selector interactivo **Linux / Windows**.
-
-Para previsualizar el modo estático en local:
-
-```bash
-python3 -m http.server 8080 --bind 127.0.0.1 --directory web
-```
-
----
-
-## Pruebas automatizadas
-
+### Ejecutar pruebas automatizadas
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+### Estructura del proyecto
+```text
+html-audit-panel/
+├── start-linux.sh / start-windows.bat  # Lanzadores en 1 paso (comprobación de Python 3.10+)
+├── src/
+│   ├── collector.py                    # Colector CLI multiplataforma de solo lectura
+│   ├── panel.py                        # Servidor HTTP local endurecido (127.0.0.1) y --demo
+│   └── collectors/                     # Colectores nativos Linux/Windows e índice 0-100
+├── web/                                # Interfaz HTML/CSS/JS desacoplada + demo-data.json
+├── tests/                              # Pruebas unitarias (Linux/Windows EN/ES y panel)
+├── docs/screenshots/                   # Capturas de la demo
+├── .github/workflows/pages.yml         # Despliegue automático en GitHub Pages
+├── SECURITY.md / README.md / LICENSE
+```
+
+</details>
 
 ---
 
 ## Privacidad y licencia
 
 - Nunca subas tu `baseline.json` personal ni tus informes reales a un repositorio público (`.gitignore` excluye `baseline.json` y `*.local.json`).
-- Distribuido bajo licencia **MIT**. Consulta [LICENSE](LICENSE).
+- Distribuido bajo licencia **MIT** ([LICENSE](LICENSE)).
