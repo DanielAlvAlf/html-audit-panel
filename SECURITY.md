@@ -29,6 +29,12 @@ If you discover a security issue (for example, a command injection risk, path tr
 
 We aim to acknowledge reports promptly and coordinate a fix before public disclosure.
 
+## Known Limitations
+
+- **Native Windows ports are recognized by process name.** A port from the built-in Windows services list (for example `135` or `49664+`) is considered native when the listening process is named as expected (`svchost.exe`, `System`, `lsass.exe`…). Running without elevation, the panel cannot read executable paths, so malware that names itself `svchost.exe` and listens on a native port would not be flagged. A *reserved* port (`135`, `137-139`, `2869`, `5357`) served by a differently named process is always reported as high severity.
+- **Dynamic-port exemptions are by process name too** (`expected_public_tcp_processes`), so a renamed binary could inherit them. Review that list after `--init-baseline`.
+- **UDP ephemeral ports (`49152-65535`) opened by `svchost.exe`** are treated as native (DNS client and similar services), for the same reason.
+
 ## Operational Privacy Reminder
 
 Never commit or share your personal `baseline.json` or real host audit snapshots publicly—they contain local hostnames, usernames, listening services, and network metadata.

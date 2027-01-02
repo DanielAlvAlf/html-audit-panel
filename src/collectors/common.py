@@ -24,6 +24,8 @@ DEFAULT_BASELINE: dict[str, Any] = {
     "expected_local_tcp_ports": [53, 631],
     "expected_local_processes": ["containerd"],
     "expected_public_tcp_ports": [],
+    # Windows: procesos aceptados en puertos TCP dinámicos (49152-65535), que cambian al reiniciar.
+    "expected_public_tcp_processes": [],
     "expected_public_udp_ports": [5353],
     "expected_public_udp_ranges": [],
     "expected_public_udp_processes": ["avahi-daemon", "chronyd"],
@@ -185,6 +187,9 @@ def load_baseline(path: str, explicit: bool) -> tuple[dict[str, Any], dict[str, 
         "path": path,
         "loaded": True,
         "source": "file",
+        # Claves escritas en el archivo (frente a valores por defecto), para
+        # distinguir una preferencia explícita del usuario.
+        "explicit_keys": sorted(k for k in raw if k in DEFAULT_BASELINE),
     }
 
 

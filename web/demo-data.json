@@ -705,6 +705,671 @@
     ],
     "windows": [
       {
+        "file": "audit-win-2026-03-09_090000.json",
+        "data": {
+          "schema_version": 3,
+          "os": "windows",
+          "os_detail": "Windows 11 (10.0.26100)",
+          "ts": "2026-03-09T09:00:00",
+          "host": "workstation-win-demo",
+          "user": "auditor",
+          "is_root": false,
+          "is_admin": false,
+          "status": "SIN NOVEDADES",
+          "score": 94,
+          "baseline": {
+            "path": "C:\\Users\\auditor\\AppData\\Local\\linux-audit-panel\\baseline.json",
+            "loaded": false,
+            "source": "defaults"
+          },
+          "findings": [
+            {
+              "sev": "baja",
+              "category": "ssh",
+              "title": "Compartir archivos (SMB, puerto 445) activo",
+              "msg": "tcp/445 (System) escuchando en 0.0.0.0; el cortafuegos está activo y bloquea la entrada por defecto.",
+              "explain": "Windows deja SMB activo por defecto para compartir carpetas e impresoras. Si no compartes nada en red, es superficie de ataque innecesaria.",
+              "action": "Si no compartes carpetas, desactiva «Uso compartido de archivos e impresoras» en la configuración de red; si lo usas, pon `\"expect_smb_disabled\": false` en tu línea base."
+            },
+            {
+              "sev": "baja",
+              "category": "paquetes",
+              "title": "1 actualización(es) disponibles en winget",
+              "msg": "winget informa 1 paquete(s) con versión más reciente.",
+              "explain": "Mantener las aplicaciones al día corrige fallos de seguridad conocidos en software de escritorio.",
+              "action": "Consulta los detalles en la pestaña Resumen o con `winget upgrade`."
+            },
+            {
+              "sev": "info",
+              "category": "sistema",
+              "title": "Sin archivo de línea base personalizado",
+              "msg": "Usando valores genéricos; no existe C:\\Users\\auditor\\AppData\\Local\\linux-audit-panel\\baseline.json",
+              "explain": "Sin una línea base propia del equipo, programas legítimos de inicio o puertos habituales pueden aparecer como novedades.",
+              "action": "Ejecuta `python src\\collector.py --init-baseline` y revisa el JSON generado."
+            },
+            {
+              "sev": "info",
+              "category": "red",
+              "title": "Servicios de red nativos de Windows (17 puertos)",
+              "msg": "Puertos abiertos por servicios del sistema con su proceso esperado: tcp/135, tcp/139, tcp/5040, tcp/7680, tcp/49664, tcp/49665, tcp/49666, tcp/49667, tcp/49668, udp/123, udp/137, udp/138, udp/1900, udp/3702, udp/5050, udp/5353, udp/5355. Además, 1 puerto(s) UDP efímero(s) de svchost.exe (cambian en cada arranque).",
+              "explain": "Son puertos que Windows abre de serie (RPC, NetBIOS, detección de dispositivos, hora...). Se comprueba que los sirve el proceso habitual.",
+              "action": "No requiere acción. Si no usas la red local para compartir ni descubrir dispositivos, puedes limitar la detección de redes en la configuración de red."
+            }
+          ],
+          "listening": [
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 135,
+              "pid": 1100,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC (asignador de extremos)",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 135,
+              "pid": 1100,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC (asignador de extremos)",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "192.168.1.50",
+              "port": 139,
+              "pid": 4,
+              "proc": "System",
+              "scope": "red",
+              "system": "system",
+              "service": "NetBIOS (sesión)",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 445,
+              "pid": 4,
+              "proc": "System",
+              "scope": "red",
+              "system": null,
+              "service": "",
+              "expected": false
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 445,
+              "pid": 4,
+              "proc": "System",
+              "scope": "red",
+              "system": null,
+              "service": "",
+              "expected": false
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 5040,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Servicio de plataforma de dispositivos conectados",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 7680,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Optimización de distribución de Windows Update",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 49664,
+              "pid": 900,
+              "proc": "lsass.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 49664,
+              "pid": 900,
+              "proc": "lsass.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 49665,
+              "pid": 800,
+              "proc": "wininit.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 49665,
+              "pid": 800,
+              "proc": "wininit.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 49666,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 49666,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 49667,
+              "pid": 3100,
+              "proc": "spoolsv.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 49667,
+              "pid": 3100,
+              "proc": "spoolsv.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "0.0.0.0",
+              "port": 49668,
+              "pid": 880,
+              "proc": "services.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "tcp",
+              "addr": "[::]",
+              "port": 49668,
+              "pid": 880,
+              "proc": "services.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "RPC dinámico de servicios del sistema",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 123,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Hora de Windows (NTP)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "[::]",
+              "port": 123,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Hora de Windows (NTP)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "192.168.1.50",
+              "port": 137,
+              "pid": 4,
+              "proc": "System",
+              "scope": "red",
+              "system": "system",
+              "service": "NetBIOS (nombres y datagramas)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "192.168.1.50",
+              "port": 138,
+              "pid": 4,
+              "proc": "System",
+              "scope": "red",
+              "system": "system",
+              "service": "NetBIOS (nombres y datagramas)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "192.168.1.50",
+              "port": 1900,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "SSDP (detección UPnP)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "[fe80::1%12]",
+              "port": 1900,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "SSDP (detección UPnP)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "[::]",
+              "port": 3702,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "WS-Discovery",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 5050,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Servicio de plataforma de dispositivos conectados",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 5353,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "mDNS (multidifusión DNS)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 5353,
+              "pid": 4120,
+              "proc": "msedge.exe",
+              "scope": "red",
+              "system": null,
+              "service": "",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "[::]",
+              "port": 5353,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "mDNS (multidifusión DNS)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 5355,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "LLMNR (resolución de nombres local)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "[::]",
+              "port": 5355,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "LLMNR (resolución de nombres local)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "0.0.0.0",
+              "port": 54321,
+              "pid": 1300,
+              "proc": "svchost.exe",
+              "scope": "red",
+              "system": "system",
+              "service": "Puertos UDP efímeros de servicios del sistema (DNS, etc.)",
+              "expected": true
+            },
+            {
+              "proto": "udp",
+              "addr": "127.0.0.1",
+              "port": 1900,
+              "pid": 2200,
+              "proc": "svchost.exe",
+              "scope": "local",
+              "system": "system",
+              "service": "SSDP (detección UPnP)",
+              "expected": true
+            }
+          ],
+          "established": [],
+          "net_ok": true,
+          "procs": [
+            {
+              "user": "—",
+              "pid": 4120,
+              "cpu": 35.2,
+              "mem": 2.3,
+              "mem_mb": 384.0,
+              "cmd": "msedge"
+            },
+            {
+              "user": "—",
+              "pid": 3900,
+              "cpu": 12.1,
+              "mem": 0.9,
+              "mem_mb": 150.0,
+              "cmd": "explorer"
+            },
+            {
+              "user": "—",
+              "pid": 3500,
+              "cpu": 9.8,
+              "mem": 1.3,
+              "mem_mb": 220.0,
+              "cmd": "MsMpEng"
+            },
+            {
+              "user": "—",
+              "pid": 1300,
+              "cpu": 4.2,
+              "mem": 0.4,
+              "mem_mb": 60.0,
+              "cmd": "svchost"
+            }
+          ],
+          "failed": [],
+          "running_count": 96,
+          "cron": {
+            "crontab": [],
+            "cron_d": [],
+            "cron_d_extra": [],
+            "crontab_extra": []
+          },
+          "remote_access": {
+            "rdp_listening": false,
+            "ssh_listening": false,
+            "smb_exposed": true,
+            "ports": [
+              {
+                "port": 3389,
+                "name": "RDP",
+                "listening": false,
+                "exposed_network": false,
+                "scope": null,
+                "addr": "",
+                "proc": ""
+              },
+              {
+                "port": 22,
+                "name": "OpenSSH",
+                "listening": false,
+                "exposed_network": false,
+                "scope": null,
+                "addr": "",
+                "proc": ""
+              },
+              {
+                "port": 445,
+                "name": "SMB",
+                "listening": true,
+                "exposed_network": true,
+                "scope": "red",
+                "addr": "0.0.0.0",
+                "proc": "System"
+              }
+            ]
+          },
+          "ssh": {
+            "listening22": false,
+            "rdp_listening3389": false,
+            "smb_exposed445": true,
+            "accepted": null,
+            "failed": null,
+            "authorized_keys_bytes": null,
+            "authorized_keys_count": 0,
+            "window_days": 7
+          },
+          "defender": {
+            "checked": true,
+            "available": true,
+            "antivirus_enabled": true,
+            "realtime_enabled": true,
+            "service_enabled": true,
+            "antispyware_enabled": true,
+            "signature_age_days": 0,
+            "quick_scan_age_days": 1,
+            "raw": "{\"AntivirusEnabled\":true,\"RealTimeProtectionEnabled\":true,\"AMServiceEnabled\":true,\"AntispywareEnabled\":true,\"AntivirusSignatureAge\":0,\"QuickScanAge\":1}"
+          },
+          "fail2ban": {
+            "checked": false,
+            "jail": "sshd",
+            "active": null,
+            "currently_failed": null,
+            "total_failed": null,
+            "currently_banned": null,
+            "total_banned": null,
+            "banned_ips": [],
+            "raw": ""
+          },
+          "updates": {
+            "manager": "winget",
+            "checked": true,
+            "upgradable": 1,
+            "list": [
+              {
+                "name": "Microsoft Edge",
+                "repo": "winget",
+                "id": "Microsoft.Edge",
+                "current_version": "131.0.1",
+                "new_version": "131.0.2",
+                "arch": "Microsoft.Edge",
+                "raw": "Microsoft Edge         Microsoft.Edge           131.0.1   131.0.2    winget"
+              }
+            ],
+            "total_truncated": false
+          },
+          "apt": {
+            "manager": "winget",
+            "checked": true,
+            "upgradable": 1,
+            "list": [
+              {
+                "name": "Microsoft Edge",
+                "repo": "winget",
+                "id": "Microsoft.Edge",
+                "current_version": "131.0.1",
+                "new_version": "131.0.2",
+                "arch": "Microsoft.Edge",
+                "raw": "Microsoft Edge         Microsoft.Edge           131.0.1   131.0.2    winget"
+              }
+            ],
+            "total_truncated": false
+          },
+          "firewall": {
+            "engine": "windows_defender_firewall",
+            "source": "powershell",
+            "checked": true,
+            "status": "active",
+            "logging": null,
+            "profiles": [
+              {
+                "key": "domain",
+                "name": "Dominio",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              },
+              {
+                "key": "private",
+                "name": "Privado",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              },
+              {
+                "key": "public",
+                "name": "Público",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              }
+            ],
+            "defaults": {
+              "incoming": "deny",
+              "outgoing": "allow",
+              "routed": null,
+              "raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+            },
+            "rules": [],
+            "rules_total": 0,
+            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]"
+          },
+          "ufw": {
+            "engine": "windows_defender_firewall",
+            "source": "powershell",
+            "checked": true,
+            "status": "active",
+            "logging": null,
+            "profiles": [
+              {
+                "key": "domain",
+                "name": "Dominio",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              },
+              {
+                "key": "private",
+                "name": "Privado",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              },
+              {
+                "key": "public",
+                "name": "Público",
+                "state": "on",
+                "state_raw": "True",
+                "inbound": "deny",
+                "outbound": "allow",
+                "policy_raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+              }
+            ],
+            "defaults": {
+              "incoming": "deny",
+              "outgoing": "allow",
+              "routed": null,
+              "raw": "Entrada: bloquear (NotConfigured) · Salida: permitir (NotConfigured)"
+            },
+            "rules": [],
+            "rules_total": 0,
+            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]"
+          },
+          "files": {
+            "run_entries": [
+              {
+                "hive": "HKLM",
+                "key": "Run",
+                "name": "SecurityHealth",
+                "command": "%windir%\\system32\\SecurityHealthSystray.exe",
+                "suspicious": false,
+                "known": true
+              }
+            ],
+            "autostart": [],
+            "autostart_extra": [],
+            "scheduled_tasks": [],
+            "scheduled_tasks_total": 0,
+            "systemd_user": [],
+            "systemd_user_extra": [],
+            "systemd_user_missing": [],
+            "launchers": [],
+            "local_bin": []
+          },
+          "skipped": [],
+          "errors": []
+        }
+      },
+      {
         "file": "audit-win-2026-03-10_093000.json",
         "data": {
           "schema_version": 3,

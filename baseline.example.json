@@ -2,7 +2,6 @@
   "_comment": "Plantilla multiplataforma (Linux + Windows). Copia a ~/.config/linux-audit-panel/baseline.json (Linux) o %LOCALAPPDATA%\\linux-audit-panel\\baseline.json (Windows), o ejecuta `python3 src/collector.py --init-baseline`.",
   "expect_ssh_disabled": true,
   "expect_rdp_disabled": true,
-  "expect_smb_disabled": true,
   "expected_local_tcp_ports": [
     53,
     631

@@ -18,6 +18,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import unicodedata
 from datetime import datetime
 from typing import Any
 
@@ -71,6 +72,69 @@ REMOTE_ACCESS_PORTS: dict[int, tuple[str, str]] = {
     22: ("OpenSSH", "expect_ssh_disabled"),
     445: ("SMB", "expect_smb_disabled"),
 }
+
+
+# Servicios de red que Windows abre de serie: (proto, desde, hasta, procesos esperados, descripción).
+# Un puerto de esta tabla servido por su proceso esperado se considera nativo y no resta
+# puntos; servido por otro proceso es sospechoso (posible suplantación) y sin proceso
+# identificable no se da por bueno. El 445 (SMB) se trata aparte como acceso remoto.
+_SVC = frozenset({"svchost.exe"})
+_SYS = frozenset({"system"})
+_RPC = frozenset({"lsass.exe", "wininit.exe", "services.exe", "spoolsv.exe", "svchost.exe"})
+EPHEMERAL_UDP_DESC = "Puertos UDP efímeros de servicios del sistema (DNS, etc.)"
+
+# Tipo de puerto:
+#   "reservado": solo lo usa Windows; servido por otro proceso es sospechoso (posible suplantación).
+#   "compartido": Windows lo usa, pero también programas normales (multidifusión, rango dinámico);
+#                 servido por otro proceso se trata como un puerto más, revisable con la línea base.
+#   "efimero": puertos UDP efímeros de servicios del sistema; se cuentan aparte en el resumen.
+WINDOWS_SYSTEM_PORTS: tuple[tuple[str, int, int, frozenset[str], str, str], ...] = (
+    ("tcp", 135, 135, _SVC, "reservado", "RPC (asignador de extremos)"),
+    ("tcp", 139, 139, _SYS, "reservado", "NetBIOS (sesión)"),
+    ("udp", 137, 138, _SYS, "reservado", "NetBIOS (nombres y datagramas)"),
+    ("tcp", 2869, 2869, _SYS, "reservado", "UPnP / SSDP (host de dispositivos)"),
+    ("tcp", 5357, 5357, _SYS, "reservado", "WSD (detección de dispositivos web)"),
+    ("tcp", 5040, 5040, _SVC, "compartido", "Servicio de plataforma de dispositivos conectados"),
+    ("tcp", 5355, 5355, _SVC, "compartido", "LLMNR (resolución de nombres local)"),
+    ("tcp", 7680, 7680, _SVC, "compartido", "Optimización de distribución de Windows Update"),
+    ("tcp", 49664, 49699, _RPC, "compartido", "RPC dinámico de servicios del sistema"),
+    ("udp", 123, 123, _SVC, "compartido", "Hora de Windows (NTP)"),
+    ("udp", 500, 500, _SVC, "compartido", "IKE (IPsec)"),
+    ("udp", 1900, 1900, _SVC, "compartido", "SSDP (detección UPnP)"),
+    ("udp", 3702, 3702, _SVC, "compartido", "WS-Discovery"),
+    ("udp", 4500, 4500, _SVC, "compartido", "IPsec NAT-T"),
+    ("udp", 5050, 5050, _SVC, "compartido", "Servicio de plataforma de dispositivos conectados"),
+    ("udp", 5353, 5353, _SVC, "compartido", "mDNS (multidifusión DNS)"),
+    ("udp", 5355, 5355, _SVC, "compartido", "LLMNR (resolución de nombres local)"),
+    ("udp", 49152, 65535, _SVC, "efimero", EPHEMERAL_UDP_DESC),
+)
+
+
+def classify_windows_system_port(row: dict[str, Any]) -> tuple[str | None, str]:
+    """Clasifica un puerto frente a la tabla de servicios nativos de Windows.
+
+    Devuelve (clase, descripción), con clase:
+      - "system": puerto nativo servido por su proceso esperado.
+      - "impostor": puerto reservado de Windows servido por otro proceso.
+      - "unverified": puerto nativo sin proceso identificable.
+      - None: no es un puerto nativo, o es compartido y lo sirve otro programa.
+    """
+    proto = row.get("proto")
+    port = row.get("port")
+    if not isinstance(port, int):
+        return None, ""
+    proc = (row.get("proc") or "").strip().lower()
+    for t_proto, lo, hi, procs, kind, desc in WINDOWS_SYSTEM_PORTS:
+        if proto != t_proto or not lo <= port <= hi:
+            continue
+        if not proc:
+            return "unverified", desc
+        if proc in procs:
+            return "system", desc
+        if kind == "reservado":
+            return "impostor", desc
+        return None, ""
+    return None, ""
 
 
 def get_target_user() -> tuple[str, str, bool]:
@@ -223,9 +287,21 @@ def is_expected_listening_windows(
             return True
         return not baseline.get(flag_key, True)
 
+    native, _ = classify_windows_system_port(row)
+    if native == "system":
+        return True
+    if native == "impostor" and scope == "red":
+        # Ni la línea base exime un puerto reservado de Windows servido por otro proceso.
+        return False
+
     if scope == "red":
         if proto == "tcp":
-            return port in set(baseline["expected_public_tcp_ports"])
+            if port in set(baseline["expected_public_tcp_ports"]):
+                return True
+            # Los puertos dinámicos cambian al reiniciar: se aceptan por proceso.
+            return port >= 49152 and bool(proc) and proc in {
+                p.lower() for p in baseline.get("expected_public_tcp_processes", [])
+            }
         if proto == "udp":
             if port in set(baseline["expected_public_udp_ports"]):
                 return True
@@ -305,6 +381,7 @@ def parse_netstat_ano(
                     "proc": proc,
                     "scope": local_scope(host),
                 }
+                row["system"], row["service"] = classify_windows_system_port(row)
                 row["expected"] = is_expected_listening_windows(
                     row, baseline, panel_port
                 )
@@ -350,6 +427,7 @@ def parse_netstat_ano(
                 "proc": pid_map.get(pid, ""),
                 "scope": local_scope(host),
             }
+            row["system"], row["service"] = classify_windows_system_port(row)
             row["expected"] = is_expected_listening_windows(row, baseline, panel_port)
             listening.append(row)
 
@@ -425,10 +503,81 @@ def _norm_fw_policy(text: str) -> tuple[str | None, str | None]:
     return inbound, outbound
 
 
+FIREWALL_PROFILE_NAMES = {"domain": "Dominio", "private": "Privado", "public": "Público"}
+
+
+def _new_fw_profile(key: str) -> dict[str, Any]:
+    return {
+        "key": key,
+        "name": FIREWALL_PROFILE_NAMES[key],
+        "state": "unknown",
+        "state_raw": "",
+        "inbound": None,
+        "outbound": None,
+        "policy_raw": "",
+    }
+
+
+def _norm_fw_state(value: str) -> str:
+    """Normaliza el estado de un perfil (inglés/español, tolerante a acentos rotos).
+
+    netsh en español imprime `ACTIVAR`/`DESACTIVAR`; otras versiones usan
+    `ACTIVADO`, `Habilitado`, `ON`... Se compara por prefijo y se comprueba
+    antes la forma negativa, porque «desactivar» contiene «activ».
+    """
+    low = unicodedata.normalize("NFKD", value.strip()).encode("ascii", "ignore").decode().lower()
+    if low in ("off", "false", "0", "no") or low.startswith(("desactiv", "deshabilit", "inactiv")):
+        return "off"
+    if low in ("on", "true", "1", "si", "yes") or low.startswith(("activ", "habilit")):
+        return "on"
+    return "unknown"
+
+
+def _finalize_firewall(result: dict[str, Any], profiles_by_key: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Ordena los perfiles y calcula estado global y directivas por defecto."""
+    ordered = [profiles_by_key[k] for k in ("domain", "private", "public") if k in profiles_by_key]
+    result["profiles"] = ordered
+    states = [p["state"] for p in ordered]
+    if ordered:
+        if all(s == "on" for s in states):
+            result["status"] = "active"
+        elif all(s == "off" for s in states):
+            result["status"] = "inactive"
+        elif any(s == "off" for s in states):
+            result["status"] = "partial"
+
+        inbounds = [p["inbound"] for p in ordered if p["inbound"]]
+        outbounds = [p["outbound"] for p in ordered if p["outbound"]]
+        result["defaults"]["incoming"] = (
+            "allow" if "allow" in inbounds else (inbounds[0] if inbounds else None)
+        )
+        result["defaults"]["outgoing"] = (
+            "deny" if "deny" in outbounds else (outbounds[0] if outbounds else None)
+        )
+        result["defaults"]["raw"] = ordered[0].get("policy_raw", "")
+    return result
+
+
+def _empty_firewall(checked: bool, raw: str | None, source: str) -> dict[str, Any]:
+    return {
+        "engine": "windows_defender_firewall",
+        "source": source,
+        "checked": checked,
+        "status": "unknown",
+        "logging": None,
+        "profiles": [],
+        "defaults": {"incoming": None, "outgoing": None, "routed": None, "raw": ""},
+        "rules": [],
+        "rules_total": 0,
+        "raw": (raw or "").strip(),
+    }
+
+
 def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
     """Parsea `netsh advfirewall show allprofiles` en inglés y español."""
     result: dict[str, Any] = {
         "engine": "windows_defender_firewall",
+        "source": "netsh",
         "checked": state == "ok" and raw is not None,
         "status": "unknown",
         "logging": None,
@@ -457,59 +606,29 @@ def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
 
         # Cabeceras de perfil (inglés y español, tolerante a acentos/codepage)
         if stripped.endswith(":"):
+            key = None
             if "domain" in low or "dominio" in low:
-                current_key = "domain"
-                profiles_by_key.setdefault(
-                    current_key,
-                    {
-                        "key": "domain",
-                        "name": "Dominio",
-                        "state": "unknown",
-                        "inbound": None,
-                        "outbound": None,
-                        "policy_raw": "",
-                    },
-                )
-                continue
-            if "private" in low or "privad" in low:
-                current_key = "private"
-                profiles_by_key.setdefault(
-                    current_key,
-                    {
-                        "key": "private",
-                        "name": "Privado",
-                        "state": "unknown",
-                        "inbound": None,
-                        "outbound": None,
-                        "policy_raw": "",
-                    },
-                )
-                continue
-            if "public" in low or re.search(r"p.?blic", low):
-                current_key = "public"
-                profiles_by_key.setdefault(
-                    current_key,
-                    {
-                        "key": "public",
-                        "name": "Público",
-                        "state": "unknown",
-                        "inbound": None,
-                        "outbound": None,
-                        "policy_raw": "",
-                    },
-                )
+                key = "domain"
+            elif "private" in low or "privad" in low:
+                key = "private"
+            elif "public" in low or re.search(r"p.?blic", low):
+                key = "public"
+            if key:
+                current_key = key
+                profiles_by_key.setdefault(key, _new_fw_profile(key))
                 continue
 
         if not current_key:
             continue
 
-        m_state = re.match(r"^(?:state|estado)\s{2,}(\S+)", stripped, re.IGNORECASE)
+        m_state = re.match(r"^(?:state|estado)\s+(\S+)", stripped, re.IGNORECASE)
         if m_state:
-            val = m_state.group(1).strip().lower()
-            if val in ("on", "activado", "activo", "habilitado"):
-                profiles_by_key[current_key]["state"] = "on"
-            elif val in ("off", "desactivado", "inactivo", "deshabilitado"):
-                profiles_by_key[current_key]["state"] = "off"
+            val = m_state.group(1).strip()
+            norm = _norm_fw_state(val)
+            # Una línea extraña («Estado de notificación…») no pisa un estado ya leído.
+            if norm != "unknown" or profiles_by_key[current_key]["state"] == "unknown":
+                profiles_by_key[current_key]["state_raw"] = val
+                profiles_by_key[current_key]["state"] = norm
             continue
 
         m_pol = re.match(
@@ -524,32 +643,148 @@ def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
             profiles_by_key[current_key]["outbound"] = outb
             profiles_by_key[current_key]["policy_raw"] = pol_raw
 
-    ordered = [
-        profiles_by_key[k]
-        for k in ("domain", "private", "public")
-        if k in profiles_by_key
-    ]
-    result["profiles"] = ordered
-    states = [p["state"] for p in ordered]
-    if ordered:
-        if all(s == "on" for s in states):
-            result["status"] = "active"
-        elif all(s == "off" for s in states):
-            result["status"] = "inactive"
-        elif any(s == "off" for s in states):
-            result["status"] = "partial"
+    return _finalize_firewall(result, profiles_by_key)
 
-        inbounds = [p["inbound"] for p in ordered if p["inbound"]]
-        outbounds = [p["outbound"] for p in ordered if p["outbound"]]
-        result["defaults"]["incoming"] = (
-            "allow" if "allow" in inbounds else (inbounds[0] if inbounds else None)
-        )
-        result["defaults"]["outgoing"] = (
-            "deny" if "deny" in outbounds else (outbounds[0] if outbounds else None)
-        )
-        result["defaults"]["raw"] = ordered[0].get("policy_raw", "")
 
-    return result
+PS_FIREWALL_CMD = [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+    "Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,"
+    "@{n='Enabled';e={[string]$_.Enabled}},"
+    "@{n='In';e={[string]$_.DefaultInboundAction}},"
+    "@{n='Out';e={[string]$_.DefaultOutboundAction}} | ConvertTo-Json -Compress",
+]
+
+# Valores numéricos de los enum de NetSecurity por si llegan sin convertir a texto.
+_PS_GPO_BOOL = {0: "off", 1: "on", 2: "on"}  # False, True, NotConfigured (por defecto activo)
+_PS_ACTION = {0: None, 2: "allow", 4: "deny"}  # NotConfigured, Allow, Block
+
+
+_ACTION_ES = {"deny": "bloquear", "allow": "permitir"}
+
+
+def _ps_state(value: Any) -> tuple[str, str]:
+    if isinstance(value, bool):
+        return ("on" if value else "off"), str(value)
+    if isinstance(value, int):
+        return _PS_GPO_BOOL.get(value, "unknown"), str(value)
+    text = str(value or "").strip()
+    if text.lower() == "notconfigured":
+        return "on", text
+    return _norm_fw_state(text), text
+
+
+def _ps_action(value: Any, default_not_configured: str) -> tuple[str | None, str]:
+    if isinstance(value, int) and not isinstance(value, bool):
+        action = _PS_ACTION.get(value)
+        return (action or default_not_configured), str(value)
+    text = str(value or "").strip()
+    low = text.lower()
+    if low in ("block", "4"):
+        return "deny", text
+    if low in ("allow", "2"):
+        return "allow", text
+    if low in ("notconfigured", "0", ""):
+        return default_not_configured, text
+    return None, text
+
+
+def parse_ps_firewall_json(raw: str | None, state: str = "ok") -> dict[str, Any]:
+    """Parsea `Get-NetFirewallProfile | ConvertTo-Json` (independiente del idioma).
+
+    Devuelve la misma estructura que `parse_netsh_profiles`. Si la salida no
+    contiene perfiles reconocibles, queda `checked=False` para usar netsh.
+    """
+    result = _empty_firewall(False, raw, "powershell")
+    if state != "ok" or not raw or not raw.strip():
+        return result
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return result
+    items = data if isinstance(data, list) else [data]
+
+    profiles_by_key: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("Name") or "").strip().lower()
+        if key not in FIREWALL_PROFILE_NAMES:
+            continue
+        prof = _new_fw_profile(key)
+        prof["state"], prof["state_raw"] = _ps_state(item.get("Enabled"))
+        # Sin configurar, Windows bloquea la entrada y permite la salida.
+        prof["inbound"], in_raw = _ps_action(item.get("In"), "deny")
+        prof["outbound"], out_raw = _ps_action(item.get("Out"), "allow")
+        prof["policy_raw"] = (
+            f"Entrada: {_ACTION_ES.get(prof['inbound'], '?')} ({in_raw or '—'}) · "
+            f"Salida: {_ACTION_ES.get(prof['outbound'], '?')} ({out_raw or '—'})"
+        )
+        profiles_by_key[key] = prof
+
+    if not profiles_by_key:
+        return result
+    result["checked"] = True
+    return _finalize_firewall(result, profiles_by_key)
+
+
+def collect_firewall(runner: Any) -> dict[str, Any]:
+    """Lee el estado del cortafuegos: PowerShell primero y netsh como respaldo.
+
+    `Get-NetFirewallProfile` devuelve valores que no dependen del idioma de
+    Windows; netsh se usa si PowerShell no está disponible o no responde.
+    Las reglas entrantes se siguen leyendo con netsh.
+    """
+    skipped = getattr(runner, "skipped", None)
+    errors = getattr(runner, "errors", None)
+    marks = (len(skipped) if skipped is not None else 0, len(errors) if errors is not None else 0)
+
+    ps_raw, ps_state = runner.run(
+        PS_FIREWALL_CMD,
+        label="PowerShell Get-NetFirewallProfile",
+        timeout=15,
+        record_error=False,
+    )
+    firewall = parse_ps_firewall_json(ps_raw, ps_state)
+
+    def known(fw: dict[str, Any]) -> int:
+        return sum(1 for p in fw["profiles"] if p["state"] != "unknown") if fw["checked"] else -1
+
+    ps_usable = firewall["checked"] and all(p["state"] != "unknown" for p in firewall["profiles"])
+    if not ps_usable:
+        fw_raw, fw_state = runner.run(
+            ["netsh", "advfirewall", "show", "allprofiles"],
+            label="netsh advfirewall show allprofiles",
+            timeout=20,
+        )
+        netsh_fw = parse_netsh_profiles(fw_raw, fw_state)
+        # Solo se sustituye PowerShell si netsh reconoce más perfiles (o PowerShell no sirvió).
+        if not firewall["checked"] or known(netsh_fw) > known(firewall):
+            firewall = netsh_fw
+
+    # Un fallo de PowerShell no es una omisión si el estado se obtuvo igualmente.
+    if firewall["checked"] and firewall["source"] == "netsh":
+        if skipped is not None:
+            del skipped[marks[0]:marks[0] + sum(1 for x in skipped[marks[0]:] if "Get-NetFirewallProfile" in x)]
+        if errors is not None:
+            del errors[marks[1]:marks[1] + sum(1 for x in errors[marks[1]:] if "Get-NetFirewallProfile" in x)]
+
+    if firewall["checked"]:
+        rules_raw, rules_state = runner.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in"],
+            label="netsh advfirewall rules",
+            timeout=25,
+            skip_on_error=True,
+            record_error=False,
+        )
+        if rules_state == "ok" and rules_raw:
+            parsed_rules, rules_total = parse_netsh_inbound_rules(rules_raw, limit=40)
+            firewall["rules"] = parsed_rules
+            firewall["rules_total"] = rules_total
+    return firewall
 
 
 def parse_netsh_inbound_rules(
@@ -1002,59 +1237,139 @@ def build_findings(
         )
 
     # Puertos críticos de acceso remoto (RDP 3389, OpenSSH 22, SMB 445)
+    fw_blocks_inbound = (
+        firewall.get("checked")
+        and firewall.get("status") == "active"
+        and firewall.get("defaults", {}).get("incoming") == "deny"
+    )
     for pinfo in remote_access.get("ports", []):
         port = pinfo["port"]
         name = pinfo["name"]
         _, flag_key = REMOTE_ACCESS_PORTS[port]
-        if (
+        if not (
             pinfo.get("exposed_network")
             and baseline.get(flag_key, True)
             and port not in set(baseline["expected_public_tcp_ports"])
         ):
-            add(
-                "alta",
-                "ssh",
-                f"Puerto de acceso remoto {name} ({port}) expuesto a la red",
-                f"tcp/{port} ({pinfo.get('proc') or '?'}) escuchando en {pinfo.get('addr') or 'red'}.",
-                f"Exponer {name} (puerto {port}) hacia la red aumenta el riesgo de intrusión lateral o ataques de fuerza bruta si no lo necesitas activo.",
-                f"Verifica el servicio con `netstat -ano | findstr :{port}` y revisa las reglas entrantes en Windows Defender Firewall.",
+            continue
+        proc_low = (pinfo.get("proc") or "").lower()
+        smb_explicit = "expect_smb_disabled" in baseline_meta.get("explicit_keys", [])
+        if port == 445 and not smb_explicit and proc_low in ("system", ""):
+            # SMB viene activo de serie en Windows: salvo que la línea base pida
+            # explícitamente tenerlo desactivado, no es una alerta alta; su gravedad
+            # depende de si el cortafuegos bloquea la entrada.
+            sev = "baja" if fw_blocks_inbound else "media"
+            fw_txt = (
+                "el cortafuegos está activo y bloquea la entrada por defecto"
+                if fw_blocks_inbound
+                else "el cortafuegos no bloquea la entrada en todos los perfiles (o no se pudo comprobar)"
             )
+            add(
+                sev,
+                "ssh",
+                "Compartir archivos (SMB, puerto 445) activo",
+                f"tcp/445 ({pinfo.get('proc') or '?'}) escuchando en {pinfo.get('addr') or 'red'}; {fw_txt}.",
+                "Windows deja SMB activo por defecto para compartir carpetas e impresoras. Si no compartes nada en red, es superficie de ataque innecesaria.",
+                "Si no compartes carpetas, desactiva «Uso compartido de archivos e impresoras» en la configuración de red; si lo usas, pon `\"expect_smb_disabled\": false` en tu línea base.",
+            )
+            continue
+        add(
+            "alta",
+            "ssh",
+            f"Puerto de acceso remoto {name} ({port}) expuesto a la red",
+            f"tcp/{port} ({pinfo.get('proc') or '?'}) escuchando en {pinfo.get('addr') or 'red'}.",
+            f"Exponer {name} (puerto {port}) hacia la red aumenta el riesgo de intrusión lateral o ataques de fuerza bruta si no lo necesitas activo.",
+            f"Verifica el servicio con `netstat -ano | findstr :{port}` y revisa las reglas entrantes en Windows Defender Firewall.",
+        )
 
-    # Otros puertos en escucha fuera de línea base
+    # Otros puertos en escucha: agrupados por (proto, puerto, proceso) para que
+    # IPv4 e IPv6 del mismo servicio cuenten una sola vez.
+    groups: dict[tuple[str, int, str, str], list[dict[str, Any]]] = {}
+    native_ok: dict[tuple[str, int], str] = {}
+    native_ephemeral: set[int] = set()
     for row in lst or []:
         if row["proto"] == "tcp" and row["scope"] == "red" and row["port"] in REMOTE_ACCESS_PORTS:
             continue
+        if row.get("system") == "system" and row["scope"] == "red":
+            if row.get("service") == EPHEMERAL_UDP_DESC:
+                native_ephemeral.add(row["port"])
+            else:
+                native_ok[(row["proto"], row["port"])] = row.get("service") or ""
+            continue
         if row["expected"]:
             continue
-        if row["scope"] == "red":
-            if not row["proc"]:
+        scope_key = "red" if row["scope"] == "red" else "local"
+        groups.setdefault((row["proto"], row["port"], row["proc"] or "", scope_key), []).append(row)
+
+    for (proto, port, proc, scope_key), rows in groups.items():
+        row = rows[0]
+        addrs = ", ".join(dict.fromkeys(r["addr"] for r in rows))
+        pids = ", ".join(dict.fromkeys(str(r.get("pid")) for r in rows))
+        if scope_key == "red":
+            if row.get("system") == "impostor":
+                add(
+                    "alta",
+                    "red",
+                    f"Puerto del sistema servido por un proceso inesperado: {proto}/{port}",
+                    f"{proto}/{port} ({row.get('service')}) lo sirve {proc} (PID {pids}) en {addrs}; en Windows lo abre normalmente un proceso del sistema.",
+                    "Un programa que ocupa un puerto reservado a un servicio de Windows puede estar haciéndose pasar por él.",
+                    f"Comprueba el ejecutable con `tasklist /FI \"PID eq {row.get('pid')}\"` y su ruta en el Administrador de tareas (pestaña Detalles).",
+                )
+            elif row.get("system") == "unverified":
+                add(
+                    "baja",
+                    "red",
+                    f"Puerto nativo de Windows sin proceso verificable: {proto}/{port}",
+                    f"{proto}/{port} ({row.get('service')}) en {addrs} (PID {pids}), sin nombre de proceso.",
+                    "Es un puerto que Windows usa de serie, pero no se pudo confirmar qué proceso lo abrió (el proceso pudo terminar entre comprobaciones).",
+                    f"Vuelve a ejecutar la auditoría o consulta el PID con `netstat -ano | findstr :{port}`.",
+                )
+            elif not proc:
                 add(
                     "info",
                     "red",
-                    f"Puerto de red {row['proto']}/{row['port']} sin proceso identificable",
-                    f"Puerto {row['proto']}/{row['port']} en {row['addr']} (PID {row.get('pid')}).",
+                    f"Puerto de red {proto}/{port} sin proceso identificable",
+                    f"Puerto {proto}/{port} en {addrs} (PID {pids}).",
                     "El puerto escucha en interfaces de red, pero no pudo asociarse al nombre del proceso con los permisos actuales.",
-                    f"Ejecuta `netstat -ano | findstr :{row['port']}` y consulta el PID en el Administrador de tareas.",
+                    f"Ejecuta `netstat -ano | findstr :{port}` y consulta el PID en el Administrador de tareas.",
                 )
             else:
                 add(
                     "alta",
                     "red",
-                    f"Puerto nuevo expuesto a la red: {row['proto']}/{row['port']}",
-                    f"{row['proto']}/{row['port']} ({row['proc']}, PID {row.get('pid')}) escuchando en {row['addr']}.",
+                    f"Puerto nuevo expuesto a la red: {proto}/{port}",
+                    f"{proto}/{port} ({proc}, PID {pids}) escuchando en {addrs}.",
                     "Un servicio enlazado a todas las interfaces o a la LAN puede ser alcanzado por otros equipos si el firewall lo permite.",
                     f"Inspecciona el proceso con `tasklist /FI \"PID eq {row.get('pid')}\"` y revisa las reglas con `netsh advfirewall firewall show rule name=all dir=in`.",
                 )
-        elif row["proto"] == "tcp":
-            sev = "media" if row["proc"] else "info"
+        elif proto == "tcp":
             add(
-                sev,
+                "media" if proc else "info",
                 "red",
-                f"Puerto local fuera de línea base: tcp/{row['port']}",
-                f"tcp/{row['port']} ({row['proc'] or 'PID ' + str(row.get('pid'))}) escuchando en {row['addr']}.",
+                f"Puerto local fuera de línea base: tcp/{port}",
+                f"tcp/{port} ({proc or 'PID ' + pids}) escuchando en {addrs}.",
                 "Aunque solo escucha en loopback (127.0.0.1/::1), conviene confirmar qué aplicación local abrió este puerto.",
                 f"Comprueba el proceso con `tasklist /FI \"PID eq {row.get('pid')}\"`.",
             )
+
+    if native_ok or native_ephemeral:
+        listed = ", ".join(
+            f"{proto}/{port}" for proto, port in sorted(native_ok, key=lambda k: (k[0], k[1]))[:20]
+        ) or "ninguno fijo"
+        extra = "" if len(native_ok) <= 20 else f" y {len(native_ok) - 20} más"
+        eph = (
+            f" Además, {len(native_ephemeral)} puerto(s) UDP efímero(s) de svchost.exe (cambian en cada arranque)."
+            if native_ephemeral
+            else ""
+        )
+        add(
+            "info",
+            "red",
+            f"Servicios de red nativos de Windows ({len(native_ok)} puertos)",
+            f"Puertos abiertos por servicios del sistema con su proceso esperado: {listed}{extra}.{eph}",
+            "Son puertos que Windows abre de serie (RPC, NetBIOS, detección de dispositivos, hora...). Se comprueba que los sirve el proceso habitual.",
+            "No requiere acción. Si no usas la red local para compartir ni descubrir dispositivos, puedes limitar la detección de redes en la configuración de red.",
+        )
 
     # Conexiones salientes no habituales
     for conn in est or []:
@@ -1090,6 +1405,21 @@ def build_findings(
                 f"Directiva detectada: {firewall['defaults'].get('raw')}",
                 "Permitir por defecto el tráfico entrante debilita el filtrado frente a servicios recién iniciados.",
                 "Revisa las directivas con `netsh advfirewall show allprofiles`.",
+            )
+        unknown_profiles = [
+            p for p in firewall.get("profiles", []) if p.get("state") == "unknown"
+        ]
+        if unknown_profiles or not firewall.get("profiles"):
+            detail = ", ".join(
+                f"{p.get('name')}: «{p.get('state_raw') or 'sin dato'}»" for p in unknown_profiles
+            ) or "no se encontró ningún perfil en la salida"
+            add(
+                "baja",
+                "firewall",
+                "Estado del cortafuegos no reconocido",
+                f"No se pudo interpretar el estado ({detail}).",
+                "El panel no ha sabido leer si el cortafuegos está activo, así que no puede avisarte si algún perfil está desactivado.",
+                "Comprueba el estado en Seguridad de Windows o con `netsh advfirewall show allprofiles`, y si puedes, comparte esa salida para mejorar el panel.",
             )
 
     # Windows Defender Antivirus
@@ -1249,36 +1579,54 @@ def init_baseline(
             and r["port"] != panel_port
         }
     )
-    public_tcp = sorted(
-        {
-            r["port"]
-            for r in lst
-            if r["scope"] == "red"
-            and r["proto"] == "tcp"
-            and r["port"] not in REMOTE_ACCESS_PORTS
-        }
+
+    # En red solo se aprenden puertos de terceros: los nativos ya los cubre
+    # WINDOWS_SYSTEM_PORTS (comprobando su proceso), los servidos por un proceso
+    # inesperado o sin proceso no se dan por buenos, y los TCP del rango dinámico
+    # (49152-65535) cambian al reiniciar, así que se avisan en vez de guardarse.
+    def learnable(r: dict[str, Any]) -> bool:
+        return r["scope"] == "red" and r.get("system") is None
+
+    public_tcp_set: set[int] = set()
+    dynamic_tcp: set[tuple[int, str]] = set()
+    for r in lst:
+        if not learnable(r) or r["proto"] != "tcp" or r["port"] in REMOTE_ACCESS_PORTS:
+            continue
+        if r["port"] >= 49152:
+            dynamic_tcp.add((r["port"], r["proc"] or "?"))
+        else:
+            public_tcp_set.add(r["port"])
+    public_tcp = sorted(public_tcp_set)
+    generic_procs = {"svchost.exe", "system", "lsass.exe", "services.exe", "wininit.exe", "spoolsv.exe"}
+    public_tcp_procs = sorted(
+        {proc for _port, proc in dynamic_tcp if proc != "?" and proc.lower() not in generic_procs}
     )
-    public_udp = sorted(
-        {r["port"] for r in lst if r["scope"] == "red" and r["proto"] == "udp"}
-    )
+    public_udp = sorted({r["port"] for r in lst if learnable(r) and r["proto"] == "udp"})
     public_udp_procs = sorted(
         {
             r["proc"]
             for r in lst
-            if r["scope"] == "red" and r["proto"] == "udp" and r["proc"]
+            if learnable(r)
+            and r["proto"] == "udp"
+            and r["proc"]
+            and r["proc"].lower() not in generic_procs
         }
+    )
+    suspicious_native = sorted(
+        {f"{r['proto']}/{r['port']} ({r['proc'] or '?'})" for r in lst if r.get("system") == "impostor"}
     )
     clean_run = sorted({e["name"] for e in run_entries if not e["suspicious"]})
     clean_tasks = sorted({t["name"] for t in sched_tasks if not t["suspicious"]})
 
     generated: dict[str, Any] = {
         "os": "windows",
-        "expect_rdp_disabled": not bool(remote["rdp_listening"]),
-        "expect_ssh_disabled": not bool(remote["ssh_listening"]),
-        "expect_smb_disabled": not bool(remote["smb_exposed"]),
+        # El acceso remoto nunca se acepta en silencio: si lo necesitas, cámbialo a mano.
+        "expect_rdp_disabled": True,
+        "expect_ssh_disabled": True,
         "expected_local_tcp_ports": local_tcp,
         "expected_local_processes": [],
         "expected_public_tcp_ports": public_tcp,
+        "expected_public_tcp_processes": public_tcp_procs,
         "expected_public_udp_ports": public_udp,
         "expected_public_udp_ranges": [],
         "expected_public_udp_processes": public_udp_procs,
@@ -1289,6 +1637,9 @@ def init_baseline(
         "windows_startup_files": startup_files,
         "windows_scheduled_tasks": clean_tasks,
     }
+    if not remote["smb_exposed"]:
+        # SMB estaba desactivado: si aparece más adelante, será una alerta alta.
+        generated["expect_smb_disabled"] = True
 
     write_private_json(target, generated)
     print(f"Línea base inicial (Windows) creada en: {target}")
@@ -1301,6 +1652,38 @@ def init_baseline(
     print(
         f"  Registro Run: {len(clean_run)} · Inicio Startup: {len(startup_files)} · Tareas no-Microsoft: {len(clean_tasks)}"
     )
+    if remote["rdp_listening"]:
+        print(
+            "  AVISO: Escritorio remoto (RDP, 3389) está activo. No se ha aceptado: si lo usas a propósito, "
+            'pon "expect_rdp_disabled": false en el archivo.'
+        )
+    if remote["ssh_listening"]:
+        print(
+            "  AVISO: OpenSSH (22) está activo. No se ha aceptado: si lo usas a propósito, "
+            'pon "expect_ssh_disabled": false en el archivo.'
+        )
+    if remote["smb_exposed"]:
+        print(
+            "  AVISO: Compartir archivos (SMB, 445) está activo, como viene de serie en Windows. "
+            "Seguirá apareciendo con gravedad baja o media según el cortafuegos; si no compartes "
+            'carpetas, desactívalo. Si lo usas, pon "expect_smb_disabled": false.'
+        )
+    if dynamic_tcp:
+        listed = ", ".join(f"{port} ({proc})" for port, proc in sorted(dynamic_tcp))
+        print(
+            f"  AVISO: puertos TCP del rango dinámico no guardados (cambian al reiniciar): {listed}."
+        )
+        if public_tcp_procs:
+            print(
+                "  Se aceptan por nombre de proceso en puertos dinámicos: "
+                + ", ".join(public_tcp_procs)
+                + ". Revisa que sean programas que reconoces."
+            )
+    if suspicious_native:
+        print(
+            "  AVISO: puertos del sistema servidos por un proceso inesperado (no se han aceptado): "
+            + ", ".join(suspicious_native)
+        )
     print("Revisa el archivo manualmente para confirmar que todo lo registrado es legítimo.")
     return 0
 
@@ -1379,25 +1762,8 @@ def run_audit(
         else None
     )
 
-    # Windows Defender Firewall
-    fw_raw, fw_state = runner.run(
-        ["netsh", "advfirewall", "show", "allprofiles"],
-        label="netsh advfirewall show allprofiles",
-        timeout=20,
-    )
-    firewall = parse_netsh_profiles(fw_raw, fw_state)
-    if firewall["checked"]:
-        rules_raw, rules_state = runner.run(
-            ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in"],
-            label="netsh advfirewall rules",
-            timeout=25,
-            skip_on_error=True,
-            record_error=False,
-        )
-        if rules_state == "ok" and rules_raw:
-            parsed_rules, rules_total = parse_netsh_inbound_rules(rules_raw, limit=40)
-            firewall["rules"] = parsed_rules
-            firewall["rules_total"] = rules_total
+    # Windows Defender Firewall (PowerShell con respaldo netsh)
+    firewall = collect_firewall(runner)
 
     # Windows Defender Antivirus (solo lectura, opcional)
     def_cmd = [
