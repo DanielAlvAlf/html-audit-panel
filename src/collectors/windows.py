@@ -81,6 +81,8 @@ REMOTE_ACCESS_PORTS: dict[int, tuple[str, str]] = {
 _SVC = frozenset({"svchost.exe"})
 _SYS = frozenset({"system"})
 _RPC = frozenset({"lsass.exe", "wininit.exe", "services.exe", "spoolsv.exe", "svchost.exe"})
+# dasHost.exe (host de asociación de dispositivos) también usa WS-Discovery y UDP efímero.
+_DISC = frozenset({"svchost.exe", "dashost.exe"})
 EPHEMERAL_UDP_DESC = "Puertos UDP efímeros de servicios del sistema (DNS, etc.)"
 
 # Tipo de puerto:
@@ -101,12 +103,13 @@ WINDOWS_SYSTEM_PORTS: tuple[tuple[str, int, int, frozenset[str], str, str], ...]
     ("udp", 123, 123, _SVC, "compartido", "Hora de Windows (NTP)"),
     ("udp", 500, 500, _SVC, "compartido", "IKE (IPsec)"),
     ("udp", 1900, 1900, _SVC, "compartido", "SSDP (detección UPnP)"),
-    ("udp", 3702, 3702, _SVC, "compartido", "WS-Discovery"),
+    ("udp", 2177, 2177, _SVC, "compartido", "qWave (calidad de audio y vídeo en red)"),
+    ("udp", 3702, 3702, _DISC, "compartido", "WS-Discovery"),
     ("udp", 4500, 4500, _SVC, "compartido", "IPsec NAT-T"),
     ("udp", 5050, 5050, _SVC, "compartido", "Servicio de plataforma de dispositivos conectados"),
     ("udp", 5353, 5353, _SVC, "compartido", "mDNS (multidifusión DNS)"),
     ("udp", 5355, 5355, _SVC, "compartido", "LLMNR (resolución de nombres local)"),
-    ("udp", 49152, 65535, _SVC, "efimero", EPHEMERAL_UDP_DESC),
+    ("udp", 49152, 65535, _DISC, "efimero", EPHEMERAL_UDP_DESC),
 )
 
 
@@ -181,6 +184,59 @@ def get_total_memory_bytes() -> int | None:
     return None
 
 
+def _oem_codepage() -> str:
+    """Página de códigos OEM de la consola (cp850 en Windows en español)."""
+    try:
+        import ctypes
+
+        return f"cp{ctypes.windll.kernel32.GetOEMCP()}"  # type: ignore[attr-defined]
+    except Exception:
+        return "cp850"
+
+
+def decode_console_bytes(data: bytes | str | None, oem: str | None = None) -> str:
+    """Decodifica la salida de una herramienta de consola de Windows.
+
+    Cada herramienta escribe con su propia codificación: netsh, por ejemplo,
+    puede escribir en UTF-8 aunque la consola use la página 850. Se prueba
+    UTF-8 estricto y, si no encaja, la página OEM; como último recurso cp1252.
+    """
+    if data is None:
+        return ""
+    if isinstance(data, str):
+        return data
+    if not data:
+        return ""
+    try:
+        # utf-8-sig: PowerShell 5.1 puede anteponer el BOM al cambiar OutputEncoding.
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode(oem or _oem_codepage())
+    except (UnicodeDecodeError, LookupError):
+        return data.decode("cp1252", errors="replace")
+
+
+def repair_mojibake(text: str) -> str:
+    """Repara texto UTF-8 que se decodificó con cp1252 o cp850 («pÃºblico», «S├¡»).
+
+    Es todo o nada: si el texto mezcla partes bien y mal decodificadas, o lleva
+    caracteres que no existen en esas páginas, se devuelve sin cambios. Los
+    analizadores compensan con comparaciones tolerantes (p. ej. `p.{0,3}blic`).
+    """
+    if not text or text.isascii():
+        return text
+    for enc in ("cp1252", "cp850"):
+        try:
+            fixed = text.encode(enc).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+        if fixed != text:
+            return fixed
+    return text
+
+
 class WindowsRunner:
     """Ejecuta herramientas nativas de Windows sin ventana y registra omisiones/errores."""
 
@@ -204,8 +260,12 @@ class WindowsRunner:
         record_error: bool = True,
     ) -> tuple[str | None, str]:
         name = label or " ".join(argv)
+        kwargs = subprocess_kwargs(timeout=timeout)
+        # Se leen bytes y se decodifican aquí: cada herramienta usa su codificación.
+        kwargs.pop("text", None)
+        kwargs.pop("errors", None)
         try:
-            proc = subprocess.run(argv, **subprocess_kwargs(timeout=timeout))
+            proc = subprocess.run(argv, **kwargs)
         except FileNotFoundError:
             if skip_on_error:
                 self.skipped.append(f"{name} (herramienta no disponible)")
@@ -228,10 +288,12 @@ class WindowsRunner:
                 self.errors.append(f"{name}: {exc}")
             return None, "error"
 
+        stdout = decode_console_bytes(proc.stdout)
+        stderr = decode_console_bytes(proc.stderr)
         if proc.returncode in ok_codes:
-            return proc.stdout, "ok"
+            return stdout, "ok"
 
-        detail = (proc.stderr or proc.stdout or f"código {proc.returncode}").strip()[:220]
+        detail = (stderr or stdout or f"código {proc.returncode}").strip()[:220]
         if self._is_access_denied(detail):
             self.skipped.append(f"{name} (requiere permisos de Administrador)")
             return None, "skipped"
@@ -340,6 +402,7 @@ def parse_netstat_ano(
     browsers = {str(b).lower() for b in baseline["browsers"]}
     browser_stems = {b[:-4] if b.endswith(".exe") else b for b in browsers}
     browser_ports = {str(p) for p in baseline["browser_ports"]}
+    outbound_ok = {str(p).lower() for p in baseline.get("expected_outbound_processes", [])}
 
     listening: list[dict[str, Any]] = []
     established: list[dict[str, Any]] = []
@@ -392,8 +455,10 @@ def parse_netstat_ano(
                 proc_low = proc.lower()
                 proc_stem = proc_low[:-4] if proc_low.endswith(".exe") else proc_low
                 is_browser = proc_low in browsers or proc_stem in browser_stems
-                known = peer_ip.lower().startswith(prefixes) or (
-                    is_browser and peer_port in browser_ports
+                known = (
+                    peer_ip.lower().startswith(prefixes)
+                    or (is_browser and peer_port in browser_ports)
+                    or (bool(proc_low) and proc_low in outbound_ok)
                 )
                 established.append(
                     {
@@ -537,9 +602,13 @@ def _finalize_firewall(result: dict[str, Any], profiles_by_key: dict[str, dict[s
     """Ordena los perfiles y calcula estado global y directivas por defecto."""
     ordered = [profiles_by_key[k] for k in ("domain", "private", "public") if k in profiles_by_key]
     result["profiles"] = ordered
+    result["missing_profiles"] = [
+        FIREWALL_PROFILE_NAMES[k] for k in ("domain", "private", "public") if k not in profiles_by_key
+    ]
     states = [p["state"] for p in ordered]
     if ordered:
-        if all(s == "on" for s in states):
+        # Solo es «activo» si se han leído los tres perfiles y todos están encendidos.
+        if all(s == "on" for s in states) and not result["missing_profiles"]:
             result["status"] = "active"
         elif all(s == "off" for s in states):
             result["status"] = "inactive"
@@ -598,7 +667,7 @@ def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
     profiles_by_key: dict[str, dict[str, Any]] = {}
     current_key: str | None = None
 
-    for line in raw.splitlines():
+    for line in repair_mojibake(raw).splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("---"):
             continue
@@ -611,11 +680,16 @@ def parse_netsh_profiles(raw: str | None, state: str = "ok") -> dict[str, Any]:
                 key = "domain"
             elif "private" in low or "privad" in low:
                 key = "private"
-            elif "public" in low or re.search(r"p.?blic", low):
+            elif "public" in low or re.search(r"p.{0,3}blic", low):
                 key = "public"
             if key:
                 current_key = key
                 profiles_by_key.setdefault(key, _new_fw_profile(key))
+                continue
+            if "perfil" in low or "profile" in low:
+                # Cabecera de perfil no reconocida: sus líneas no deben aplicarse
+                # al perfil anterior (daría por activo un perfil apagado).
+                current_key = None
                 continue
 
         if not current_key:
@@ -702,7 +776,7 @@ def parse_ps_firewall_json(raw: str | None, state: str = "ok") -> dict[str, Any]
     if state != "ok" or not raw or not raw.strip():
         return result
     try:
-        data = json.loads(raw)
+        data = json.loads(raw.lstrip("\ufeff"))
     except (ValueError, TypeError):
         return result
     items = data if isinstance(data, list) else [data]
@@ -731,6 +805,23 @@ def parse_ps_firewall_json(raw: str | None, state: str = "ok") -> dict[str, Any]
     return _finalize_firewall(result, profiles_by_key)
 
 
+def collect_running_services(runner: Any) -> int | None:
+    """Cuenta los servicios en ejecución con `sc query type= service`.
+
+    Sin `state=`, `sc query` ya lista solo los activos (`state= active` no es un
+    valor válido y devuelve el error 87). La etiqueta cambia con el idioma.
+    """
+    raw, state = runner.run(
+        ["sc", "query", "type=", "service"],
+        label="sc query (servicios activos)",
+        timeout=15,
+        record_error=False,
+    )
+    if state != "ok" or not raw:
+        return None
+    return len(re.findall(r"^\s*(?:SERVICE_NAME|NOMBRE_SERVICIO)\s*:", raw, re.MULTILINE))
+
+
 def collect_firewall(runner: Any) -> dict[str, Any]:
     """Lee el estado del cortafuegos: PowerShell primero y netsh como respaldo.
 
@@ -753,7 +844,11 @@ def collect_firewall(runner: Any) -> dict[str, Any]:
     def known(fw: dict[str, Any]) -> int:
         return sum(1 for p in fw["profiles"] if p["state"] != "unknown") if fw["checked"] else -1
 
-    ps_usable = firewall["checked"] and all(p["state"] != "unknown" for p in firewall["profiles"])
+    ps_usable = (
+        firewall["checked"]
+        and not firewall.get("missing_profiles")
+        and all(p["state"] != "unknown" for p in firewall["profiles"])
+    )
     if not ps_usable:
         fw_raw, fw_state = runner.run(
             ["netsh", "advfirewall", "show", "allprofiles"],
@@ -796,7 +891,7 @@ def parse_netsh_inbound_rules(
 
     blocks: list[dict[str, str]] = []
     cur: dict[str, str] = {}
-    for line in raw.splitlines():
+    for line in repair_mojibake(raw).splitlines():
         stripped = line.strip()
         if not stripped:
             if cur:
@@ -836,7 +931,8 @@ def parse_netsh_inbound_rules(
     for b in blocks:
         enabled = b.get("enabled", "")
         action = b.get("action", "")
-        if enabled not in ("yes", "sí", "si"):
+        # «Sí» puede llegar con la tilde rota («S¡», «SÃ­»): basta con que empiece por «s».
+        if not (enabled in ("yes", "sí", "si") or (enabled.startswith("s") and len(enabled) <= 3)):
             continue
         if not (action.startswith("allow") or action.startswith("permitir")):
             continue
@@ -1206,6 +1302,11 @@ def build_findings(
     errors: list[str],
 ) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
+    # Sin línea base el panel no sabe qué es nuevo: lo que no es sospechoso se agrupa
+    # en avisos bajos en vez de marcar cada elemento como «nuevo».
+    has_baseline = bool(baseline_meta.get("loaded"))
+    unreviewed_run: list[str] = []
+    unreviewed_tasks: list[str] = []
 
     def add(
         sev: str,
@@ -1287,6 +1388,7 @@ def build_findings(
     groups: dict[tuple[str, int, str, str], list[dict[str, Any]]] = {}
     native_ok: dict[tuple[str, int], str] = {}
     native_ephemeral: set[int] = set()
+    dyn_udp: dict[str, list[dict[str, Any]]] = {}
     for row in lst or []:
         if row["proto"] == "tcp" and row["scope"] == "red" and row["port"] in REMOTE_ACCESS_PORTS:
             continue
@@ -1297,6 +1399,17 @@ def build_findings(
                 native_ok[(row["proto"], row["port"])] = row.get("service") or ""
             continue
         if row["expected"]:
+            continue
+        if (
+            row["scope"] == "red"
+            and row["proto"] == "udp"
+            and row["port"] >= 49152
+            and row["proc"]
+            and row.get("system") is None
+        ):
+            # netstat lista aquí también sockets de cliente (QUIC, mDNS...): no es
+            # lo mismo que un servicio escuchando, así que se agrupa por programa.
+            dyn_udp.setdefault(row["proc"], []).append(row)
             continue
         scope_key = "red" if row["scope"] == "red" else "local"
         groups.setdefault((row["proto"], row["port"], row["proc"] or "", scope_key), []).append(row)
@@ -1344,13 +1457,24 @@ def build_findings(
                 )
         elif proto == "tcp":
             add(
-                "media" if proc else "info",
+                ("media" if has_baseline else "baja") if proc else "info",
                 "red",
                 f"Puerto local fuera de línea base: tcp/{port}",
                 f"tcp/{port} ({proc or 'PID ' + pids}) escuchando en {addrs}.",
                 "Aunque solo escucha en loopback (127.0.0.1/::1), conviene confirmar qué aplicación local abrió este puerto.",
                 f"Comprueba el proceso con `tasklist /FI \"PID eq {row.get('pid')}\"`.",
             )
+
+    for proc, rows in sorted(dyn_udp.items(), key=lambda kv: kv[0].lower()):
+        ports = sorted({r["port"] for r in rows})
+        add(
+            "baja",
+            "red",
+            f"Puertos UDP dinámicos de {proc} ({len(ports)})",
+            f"udp {', '.join(str(p) for p in ports[:12])}{' …' if len(ports) > 12 else ''} abiertos por {proc} en {', '.join(dict.fromkeys(r['addr'] for r in rows))}.",
+            "Los programas abren puertos UDP altos para su propio tráfico (vídeo, QUIC, detección en la red local). Cambian en cada arranque.",
+            f"Si reconoces {proc}, añádelo a `expected_public_udp_processes` en tu línea base.",
+        )
 
     if native_ok or native_ephemeral:
         listed = ", ".join(
@@ -1371,17 +1495,34 @@ def build_findings(
             "No requiere acción. Si no usas la red local para compartir ni descubrir dispositivos, puedes limitar la detección de redes en la configuración de red.",
         )
 
-    # Conexiones salientes no habituales
+    # Conexiones salientes no habituales, agrupadas por programa
+    by_proc: dict[str, list[dict[str, Any]]] = {}
     for conn in est or []:
         if not conn["known"]:
-            add(
-                "media",
-                "red",
-                f"Conexión saliente a IP no habitual ({conn['proc'] or 'PID ' + str(conn.get('pid'))})",
-                f"{conn['proto']} {conn['local']} -> {conn['peer']} ({conn['proc'] or '?'})",
-                "Una conexión establecida hacia una dirección fuera de tus prefijos conocidos o navegadores habituales conviene comprobarla.",
-                f"Revisa la conexión con `netstat -ano | findstr {conn['peer_ip']}` y verifica el ejecutable en el Administrador de tareas.",
-            )
+            by_proc.setdefault(conn["proc"] or f"PID {conn.get('pid')}", []).append(conn)
+    ordered_conns = sorted(by_proc.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))
+    if ordered_conns and not has_baseline:
+        summary = ", ".join(f"{proc} ({len(conns)})" for proc, conns in ordered_conns[:10])
+        extra = "" if len(ordered_conns) <= 10 else f" y {len(ordered_conns) - 10} más"
+        add(
+            "baja",
+            "red",
+            f"Conexiones de {len(ordered_conns)} programa(s) a IP no habituales (sin línea base)",
+            f"{summary}{extra}.",
+            "Sin línea base no se puede saber cuáles son habituales en tu equipo. Muchas son de programas normales (actualizaciones, sincronización, telemetría).",
+            "Revisa la lista y crea tu línea base con `python src\\collector.py --init-baseline`: los programas que reconozcas quedarán aceptados en `expected_outbound_processes`.",
+        )
+        ordered_conns = []
+    for proc, conns in ordered_conns:
+        peers = list(dict.fromkeys(c["peer"] for c in conns))
+        add(
+            "media",
+            "red",
+            f"Conexiones salientes a IP no habituales: {proc} ({len(conns)})",
+            f"{proc} -> {', '.join(peers[:5])}{' …' if len(peers) > 5 else ''}",
+            "Conexiones establecidas hacia direcciones fuera de tus prefijos conocidos o de los puertos web de tus navegadores conviene comprobarlas.",
+            f"Si reconoces {proc}, añádelo a `expected_outbound_processes` en tu línea base; si no, revisa las IP con `netstat -ano`.",
+        )
 
     # Windows Defender Firewall
     if firewall.get("checked"):
@@ -1409,10 +1550,12 @@ def build_findings(
         unknown_profiles = [
             p for p in firewall.get("profiles", []) if p.get("state") == "unknown"
         ]
-        if unknown_profiles or not firewall.get("profiles"):
-            detail = ", ".join(
-                f"{p.get('name')}: «{p.get('state_raw') or 'sin dato'}»" for p in unknown_profiles
-            ) or "no se encontró ningún perfil en la salida"
+        missing = firewall.get("missing_profiles") or []
+        if unknown_profiles or missing or not firewall.get("profiles"):
+            parts = [f"{p.get('name')}: «{p.get('state_raw') or 'sin dato'}»" for p in unknown_profiles]
+            if missing and firewall.get("profiles"):
+                parts.append("sin datos del perfil " + ", ".join(missing))
+            detail = ", ".join(parts) or "no se encontró ningún perfil en la salida"
             add(
                 "baja",
                 "firewall",
@@ -1457,6 +1600,8 @@ def build_findings(
                 "El comando de inicio automático contiene patrones frecuentes en scripts ofuscados o de persistencia (PowerShell codificado, cmd /c, mshta, wscript, %TEMP%, curl o certutil).",
                 f"Inspecciona la clave en solo lectura con `reg query \"{entry['hive']}\\Software\\Microsoft\\Windows\\CurrentVersion\\{entry['key'].split()[0]}\" /v \"{entry['name']}\"`.",
             )
+        elif not entry["known"] and not has_baseline:
+            unreviewed_run.append(entry["name"])
         elif not entry["known"]:
             add(
                 "media",
@@ -1467,8 +1612,28 @@ def build_findings(
                 "Confirma si corresponde a una aplicación que instalaste; si es legítima, añádela a `windows_run_entries` en tu línea base.",
             )
 
+    if unreviewed_run:
+        add(
+            "baja",
+            "persistencia",
+            f"{len(unreviewed_run)} programas de inicio sin revisar (sin línea base)",
+            "Registro Run/RunOnce: " + ", ".join(unreviewed_run[:15]) + (" …" if len(unreviewed_run) > 15 else "") + ".",
+            "Sin línea base no se puede saber cuáles son nuevos. Ninguno contiene comandos sospechosos; si los hubiera, aparecerían como alerta alta.",
+            "Revísalos y crea tu línea base con `python src\\collector.py --init-baseline`: a partir de ahí solo se avisará de los nuevos.",
+        )
+
     # Persistencia: Carpeta Startup
-    if files_info.get("autostart_extra"):
+    if files_info.get("autostart_extra") and not has_baseline:
+        extra_files = files_info["autostart_extra"]
+        add(
+            "baja",
+            "persistencia",
+            f"{len(extra_files)} archivo(s) en la carpeta Inicio sin revisar (sin línea base)",
+            "Carpeta Startup: " + ", ".join(extra_files[:15]) + ".",
+            "Cualquier acceso directo o script en la carpeta Startup se ejecuta al iniciar tu sesión.",
+            "Revísalos en `%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup` y crea tu línea base.",
+        )
+    elif files_info.get("autostart_extra"):
         add(
             "media",
             "persistencia",
@@ -1489,6 +1654,8 @@ def build_findings(
                 "La acción de la tarea programada incluye comandos de descarga o ejecución encadenada frecuentemente abusados para persistencia.",
                 f"Inspecciona el detalle completo con `schtasks /Query /TN \"{task['name']}\" /FO LIST /V`.",
             )
+        elif not task["known"] and not has_baseline:
+            unreviewed_tasks.append(task["name"])
         elif not task["known"]:
             add(
                 "media",
@@ -1498,6 +1665,15 @@ def build_findings(
                 "Las tareas programadas fuera de \\Microsoft\\ permiten ejecuciones periódicas automáticas.",
                 f"Comprueba su origen con `schtasks /Query /TN \"{task['name']}\" /FO LIST /V`.",
             )
+    if unreviewed_tasks:
+        add(
+            "baja",
+            "persistencia",
+            f"{len(unreviewed_tasks)} tareas programadas sin revisar (sin línea base)",
+            "Tareas fuera de \\Microsoft\\: " + ", ".join(unreviewed_tasks[:15]) + (" …" if len(unreviewed_tasks) > 15 else "") + ".",
+            "Sin línea base no se puede saber cuáles son nuevas. Ninguna contiene comandos sospechosos; si los hubiera, aparecerían como alerta alta.",
+            "Revísalas y crea tu línea base con `python src\\collector.py --init-baseline`.",
+        )
 
     # Actualizaciones winget
     if updates.get("upgradable"):
@@ -1556,8 +1732,9 @@ def init_baseline(
     tl_raw, _ = runner.run(["tasklist", "/FO", "CSV", "/NH"], record_error=False)
     pid_map, _ = parse_tasklist_csv(tl_raw)
     ns_raw, _ = runner.run(["netstat", "-ano"], record_error=False)
-    lst, _ = parse_netstat_ano(ns_raw, pid_map, empty_base, panel_port)
+    lst, est = parse_netstat_ano(ns_raw, pid_map, empty_base, panel_port)
     lst = lst or []
+    est = est or []
 
     run_entries = collect_registry_run_entries(empty_base)
     startup_files, _ = collect_startup_folder(empty_base)
@@ -1601,7 +1778,10 @@ def init_baseline(
     public_tcp_procs = sorted(
         {proc for _port, proc in dynamic_tcp if proc != "?" and proc.lower() not in generic_procs}
     )
-    public_udp = sorted({r["port"] for r in lst if learnable(r) and r["proto"] == "udp"})
+    # Los UDP dinámicos (49152+) tampoco se guardan por puerto: se aceptan por proceso.
+    public_udp = sorted(
+        {r["port"] for r in lst if learnable(r) and r["proto"] == "udp" and r["port"] < 49152}
+    )
     public_udp_procs = sorted(
         {
             r["proc"]
@@ -1610,6 +1790,13 @@ def init_baseline(
             and r["proto"] == "udp"
             and r["proc"]
             and r["proc"].lower() not in generic_procs
+        }
+    )
+    outbound_procs = sorted(
+        {
+            c["proc"]
+            for c in est
+            if not c["known"] and c["proc"] and c["proc"].lower() not in generic_procs
         }
     )
     suspicious_native = sorted(
@@ -1630,6 +1817,7 @@ def init_baseline(
         "expected_public_udp_ports": public_udp,
         "expected_public_udp_ranges": [],
         "expected_public_udp_processes": public_udp_procs,
+        "expected_outbound_processes": outbound_procs,
         "known_peer_prefixes": list(DEFAULT_BASELINE["known_peer_prefixes"]),
         "browsers": ["msedge.exe", "chrome.exe", "firefox.exe", "brave.exe"],
         "browser_ports": list(DEFAULT_BASELINE["browser_ports"]),
@@ -1679,6 +1867,12 @@ def init_baseline(
                 + ", ".join(public_tcp_procs)
                 + ". Revisa que sean programas que reconoces."
             )
+    if outbound_procs:
+        print(
+            "  Se aceptan conexiones salientes de: "
+            + ", ".join(outbound_procs)
+            + ". Revisa que sean programas que reconoces (svchost.exe y otros genéricos no se aceptan)."
+        )
     if suspicious_native:
         print(
             "  AVISO: puertos del sistema servidos por un proceso inesperado (no se han aceptado): "
@@ -1688,11 +1882,36 @@ def init_baseline(
     return 0
 
 
+def collect_updates(runner: Any, *, check_updates: bool) -> dict[str, Any]:
+    """Consulta actualizaciones con winget solo si se pide (`--check-updates`).
+
+    `winget upgrade` se conecta a Internet y acepta los términos de sus orígenes,
+    así que no encaja con «local y sin peticiones externas» por defecto. Sin la
+    opción, la sección queda como no comprobada y no cuenta como omisión.
+    """
+    if not check_updates:
+        result = parse_winget_upgrade(None, "skipped")
+        result["optional"] = True
+        return result
+    if not shutil.which("winget"):
+        runner.skipped.append("winget upgrade (winget no está disponible en PATH)")
+        return parse_winget_upgrade(None, "skipped")
+    wg_raw, wg_state = runner.run(
+        ["winget", "upgrade", "--accept-source-agreements", "--disable-interactivity"],
+        label="winget upgrade",
+        timeout=25,
+        ok_codes=(0,),
+        skip_on_error=True,
+    )
+    return parse_winget_upgrade(wg_raw, wg_state)
+
+
 def run_audit(
     *,
     baseline_path: str | None,
     output_dir: str | None,
     panel_port: int,
+    check_updates: bool = False,
 ) -> int:
     user, home, is_admin = get_target_user()
     target_baseline = (
@@ -1750,17 +1969,7 @@ def run_audit(
     remote_access = build_remote_access_summary(lst)
 
     # Servicios activos (conteo rápido de solo lectura)
-    sc_raw, sc_state = runner.run(
-        ["sc", "query", "type=", "service", "state=", "active"],
-        label="sc query",
-        timeout=15,
-        record_error=False,
-    )
-    running_count = (
-        len(re.findall(r"^SERVICE_NAME:", sc_raw, re.MULTILINE))
-        if sc_state == "ok" and sc_raw
-        else None
-    )
+    running_count = collect_running_services(runner)
 
     # Windows Defender Firewall (PowerShell con respaldo netsh)
     firewall = collect_firewall(runner)
@@ -1806,19 +2015,8 @@ def run_audit(
         "local_bin": [],
     }
 
-    # Actualizaciones winget (solo si existe en PATH)
-    if shutil.which("winget"):
-        wg_raw, wg_state = runner.run(
-            ["winget", "upgrade", "--accept-source-agreements", "--disable-interactivity"],
-            label="winget upgrade",
-            timeout=25,
-            ok_codes=(0,),
-            skip_on_error=True,
-        )
-        updates = parse_winget_upgrade(wg_raw, wg_state)
-    else:
-        runner.skipped.append("winget upgrade (winget no está disponible en PATH)")
-        updates = parse_winget_upgrade(None, "skipped")
+    # Actualizaciones winget (opcional: se conecta a Internet)
+    updates = collect_updates(runner, check_updates=check_updates)
 
     findings = build_findings(
         baseline=baseline,

@@ -54,6 +54,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Con --init-baseline, sobrescribe un archivo de línea base existente.",
     )
     parser.add_argument(
+        "--check-updates",
+        action="store_true",
+        help=(
+            "Windows: consulta actualizaciones con winget. Se conecta a Internet y acepta "
+            "los términos de los orígenes de winget, por eso va desactivado por defecto."
+        ),
+    )
+    parser.add_argument(
         "--panel-port",
         type=int,
         default=DEFAULT_PANEL_PORT,
@@ -80,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             baseline_path=args.baseline,
             output_dir=args.output_dir,
             panel_port=args.panel_port,
+            check_updates=args.check_updates,
         )
     )
 

@@ -716,7 +716,7 @@
           "is_root": false,
           "is_admin": false,
           "status": "SIN NOVEDADES",
-          "score": 94,
+          "score": 97,
           "baseline": {
             "path": "C:\\Users\\auditor\\AppData\\Local\\linux-audit-panel\\baseline.json",
             "loaded": false,
@@ -730,14 +730,6 @@
               "msg": "tcp/445 (System) escuchando en 0.0.0.0; el cortafuegos está activo y bloquea la entrada por defecto.",
               "explain": "Windows deja SMB activo por defecto para compartir carpetas e impresoras. Si no compartes nada en red, es superficie de ataque innecesaria.",
               "action": "Si no compartes carpetas, desactiva «Uso compartido de archivos e impresoras» en la configuración de red; si lo usas, pon `\"expect_smb_disabled\": false` en tu línea base."
-            },
-            {
-              "sev": "baja",
-              "category": "paquetes",
-              "title": "1 actualización(es) disponibles en winget",
-              "msg": "winget informa 1 paquete(s) con versión más reciente.",
-              "explain": "Mantener las aplicaciones al día corrige fallos de seguridad conocidos en software de escritorio.",
-              "action": "Consulta los detalles en la pestaña Resumen o con `winget upgrade`."
             },
             {
               "sev": "info",
@@ -1222,37 +1214,19 @@
           },
           "updates": {
             "manager": "winget",
-            "checked": true,
-            "upgradable": 1,
-            "list": [
-              {
-                "name": "Microsoft Edge",
-                "repo": "winget",
-                "id": "Microsoft.Edge",
-                "current_version": "131.0.1",
-                "new_version": "131.0.2",
-                "arch": "Microsoft.Edge",
-                "raw": "Microsoft Edge         Microsoft.Edge           131.0.1   131.0.2    winget"
-              }
-            ],
-            "total_truncated": false
+            "checked": false,
+            "upgradable": null,
+            "list": [],
+            "total_truncated": false,
+            "optional": true
           },
           "apt": {
             "manager": "winget",
-            "checked": true,
-            "upgradable": 1,
-            "list": [
-              {
-                "name": "Microsoft Edge",
-                "repo": "winget",
-                "id": "Microsoft.Edge",
-                "current_version": "131.0.1",
-                "new_version": "131.0.2",
-                "arch": "Microsoft.Edge",
-                "raw": "Microsoft Edge         Microsoft.Edge           131.0.1   131.0.2    winget"
-              }
-            ],
-            "total_truncated": false
+            "checked": false,
+            "upgradable": null,
+            "list": [],
+            "total_truncated": false,
+            "optional": true
           },
           "firewall": {
             "engine": "windows_defender_firewall",
@@ -1297,7 +1271,8 @@
             },
             "rules": [],
             "rules_total": 0,
-            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]"
+            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]",
+            "missing_profiles": []
           },
           "ufw": {
             "engine": "windows_defender_firewall",
@@ -1342,7 +1317,8 @@
             },
             "rules": [],
             "rules_total": 0,
-            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]"
+            "raw": "[{\"Name\":\"Domain\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Private\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"},{\"Name\":\"Public\",\"Enabled\":\"True\",\"In\":\"NotConfigured\",\"Out\":\"NotConfigured\"}]",
+            "missing_profiles": []
           },
           "files": {
             "run_entries": [

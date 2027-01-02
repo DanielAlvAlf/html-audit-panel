@@ -114,15 +114,31 @@
     return os === "windows" ? "No reconocido" : "Desconocido";
   }
 
+  const SEVERITY_WEIGHTS = { alta: 28, media: 10, baja: 3 };
+  const CATEGORY_CAP = 30;
+
   function computeHealthScore(d) {
     if (typeof d?.score === "number" && Number.isFinite(d.score)) {
       return Math.max(0, Math.min(100, Math.round(d.score)));
     }
-    const counts = { alta: 0, media: 0, baja: 0, info: 0 };
+    // Misma fórmula que compute_health_score (src/collectors/common.py): las altas
+    // restan siempre; medias y bajas, como mucho CATEGORY_CAP puntos por categoría.
+    let altas = 0;
+    const perCategory = {};
     for (const f of d?.findings || []) {
-      if (counts[f.sev] !== undefined) counts[f.sev]++;
+      if (f.sev === "alta") {
+        altas++;
+        continue;
+      }
+      const weight = Object.prototype.hasOwnProperty.call(SEVERITY_WEIGHTS, f.sev) ? SEVERITY_WEIGHTS[f.sev] : 0;
+      if (!weight) continue;
+      const cat = f.category || "general";
+      perCategory[cat] = (perCategory[cat] || 0) + weight;
     }
-    let score = 100 - counts.alta * 28 - counts.media * 10 - counts.baja * 3;
+    let score =
+      100 -
+      altas * SEVERITY_WEIGHTS.alta -
+      Object.values(perCategory).reduce((acc, total) => acc + Math.min(total, CATEGORY_CAP), 0);
     if ((d?.skipped || []).length > 0 || (d?.errors || []).length > 0) {
       score = Math.min(score - 6, 88);
     }
@@ -303,6 +319,7 @@
       updates: {
         manager: updRaw.manager || (os === "windows" ? "winget" : "apt"),
         checked: updRaw.checked ?? updRaw.upgradable != null,
+        optional: Boolean(updRaw.optional),
         upgradable: updRaw.upgradable ?? null,
         list: updList,
         total_truncated: Boolean(updRaw.total_truncated),
@@ -972,7 +989,7 @@
         <div class="kpi-card">
           <span class="kpi-label">${win ? "Actualizaciones (winget)" : "Paquetes APT"}</span>
           <span class="kpi-value mono ${upd.upgradable ? "txt-cyan" : upd.upgradable === 0 ? "txt-ok" : "txt-warn"}">${upd.upgradable ?? "—"}</span>
-          <span class="kpi-sub">${upd.upgradable === null ? (win ? "winget no disponible" : "Sin comprobar") : upd.upgradable ? "Pendientes de actualizar" : "Sistema al día"}</span>
+          <span class="kpi-sub">${esc(upd.upgradable === null ? (win ? (upd.optional ? "Desactivado (opción --check-updates)" : "winget no disponible") : "Sin comprobar") : upd.upgradable ? "Pendientes de actualizar" : "Sistema al día")}</span>
         </div>
       </div>`;
 

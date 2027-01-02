@@ -110,8 +110,10 @@ class PanelContext:
         output_dir: str,
         baseline: str | None,
         demo: bool,
+        check_updates: bool = False,
     ) -> None:
         self.port = port
+        self.check_updates = check_updates
         self.output_dir = output_dir
         self.baseline = baseline
         self.demo = demo
@@ -267,6 +269,8 @@ class PanelContext:
         ]
         if self.baseline:
             cmd.extend(["--baseline", self.baseline])
+        if self.check_updates:
+            cmd.append("--check-updates")
         try:
             proc = subprocess.run(cmd, **subprocess_kwargs(timeout=300))
             if proc.returncode == 0:
@@ -447,6 +451,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--baseline",
         help="Ruta personalizada de baseline.json reenviada al colector.",
     )
+    parser.add_argument(
+        "--check-updates",
+        action="store_true",
+        help="Windows: incluye la consulta de actualizaciones con winget (se conecta a Internet).",
+    )
     return parser.parse_args(argv)
 
 
@@ -469,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=os.path.expanduser(args.output_dir),
         baseline=os.path.expanduser(args.baseline) if args.baseline else None,
         demo=args.demo,
+        check_updates=args.check_updates,
     )
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(ctx))
