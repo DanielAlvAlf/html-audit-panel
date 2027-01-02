@@ -10,6 +10,8 @@
 [![Cero dependencias](https://img.shields.io/badge/Dependencias-Cero-10b981?style=for-the-badge)](#modelo-de-seguridad)
 [![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
+[![Pruebas](https://github.com/DanielAlvAlf/html-audit-panel/actions/workflows/tests.yml/badge.svg)](https://github.com/DanielAlvAlf/html-audit-panel/actions/workflows/tests.yml)
+
 [English](README.md) · **Español**
 
 [Probar Demo en vivo](https://danielalvalf.github.io/html-audit-panel/) · [Inicio rápido](#inicio-rápido-en-3-pasos) · [Modelo de seguridad](#modelo-de-seguridad) · [Guías avanzadas](#guías-avanzadas-y-referencia)
@@ -160,6 +162,14 @@ html-audit-panel/
 ```
 
 </details>
+
+---
+
+## Sobre el proyecto
+
+- Creado por Daniel Álvarez Alfonso con [Claude Code](https://claude.com/claude-code).
+- Sirve para aprender y revisar lo básico. No sustituye a una auditoría de seguridad profesional, y una puntuación alta no significa que el equipo sea seguro.
+- ¿Has visto un fallo o un falso positivo? [Abre una incidencia](https://github.com/DanielAlvAlf/html-audit-panel/issues) sin incluir datos reales de tu equipo.
 
 ---
 

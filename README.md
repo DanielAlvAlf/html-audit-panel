@@ -10,6 +10,8 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-10b981?style=for-the-badge)](#security-model)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
+[![Tests](https://github.com/DanielAlvAlf/html-audit-panel/actions/workflows/tests.yml/badge.svg)](https://github.com/DanielAlvAlf/html-audit-panel/actions/workflows/tests.yml)
+
 **English** · [Español](README.es.md)
 
 [Try the Live Demo](https://danielalvalf.github.io/html-audit-panel/) · [Quick Start](#quick-start-3-steps) · [Security Model](#security-model) · [Advanced Docs](#advanced-guides--reference)
@@ -160,6 +162,15 @@ html-audit-panel/
 ```
 
 </details>
+
+---
+
+## About this project
+
+- Built by Daniel Álvarez Alfonso with [Claude Code](https://claude.com/claude-code).
+- It helps you learn and review the basics. It does not replace a professional security audit, and a high score does not mean a system is secure.
+- The interface is in Spanish for now.
+- Found a bug or a false positive? [Open an issue](https://github.com/DanielAlvAlf/html-audit-panel/issues) without including real data from your machine.
 
 ---
 
