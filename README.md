@@ -24,6 +24,8 @@
 
 Try sanitized Linux and Windows snapshots right in your browser — nothing to install — on **[GitHub Pages](https://danielalvalf.github.io/html-audit-panel/)**.
 
+![HTML Audit Panel demo: running an audit, opening a finding and switching to Windows](docs/screenshots/demo.gif)
+
 | Linux Mode (`Ubuntu 24.04` demo) | Windows Mode (`Windows 11` demo) |
 | :---: | :---: |
 | ![HTML Audit Panel Linux view](docs/screenshots/demo-linux.png) | ![HTML Audit Panel Windows view](docs/screenshots/demo-windows.png) |

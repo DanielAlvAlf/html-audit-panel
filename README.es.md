@@ -24,6 +24,8 @@
 
 Prueba instantáneas sanitizadas de Linux y Windows directamente en tu navegador —sin instalar nada— en **[GitHub Pages](https://danielalvalf.github.io/html-audit-panel/)**.
 
+![Demo de HTML Audit Panel: se ejecuta una auditoría, se abre un hallazgo y se cambia a Windows](docs/screenshots/demo.gif)
+
 | Modo Linux (demo `Ubuntu 24.04`) | Modo Windows (demo `Windows 11`) |
 | :---: | :---: |
 | ![Vista Linux de HTML Audit Panel](docs/screenshots/demo-linux.png) | ![Vista Windows de HTML Audit Panel](docs/screenshots/demo-windows.png) |
