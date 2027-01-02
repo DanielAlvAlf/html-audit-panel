@@ -84,7 +84,7 @@ Consulta [SECURITY.md](SECURITY.md) para detalles de seguridad y reporte respons
 <summary><strong>¿Qué comprueba HTML Audit Panel? (Linux y Windows)</strong></summary>
 
 - **Linux (`src/collectors/linux.py`):** puertos TCP/UDP en escucha y conexiones salientes (`ss`), SSH (puerto 22) y registros (`journalctl`), cortafuegos UFW, Fail2Ban (`sshd`), servicios `systemd` / lanzadores / Cron, procesos principales (`ps`) y actualizaciones pendientes de APT.
-- **Windows (`src/collectors/windows.py`):** puertos y mapeo PID → proceso (`netstat -ano` + `tasklist`), exposición de acceso remoto (`3389` RDP, `22` OpenSSH, `445` SMB), Windows Defender Firewall (`netsh advfirewall` en español e inglés), Windows Defender (`Get-MpComputerStatus`), claves de persistencia `Run`/`RunOnce` (`winreg.KEY_READ`) con detección de comandos sospechosos (`powershell -enc`, `mshta`, `certutil`, `%TEMP%`), carpeta Inicio, tareas programadas fuera de `\Microsoft\` (`schtasks`) y actualizaciones con `winget`.
+- **Windows (`src/collectors/windows.py`):** puertos y mapeo PID → proceso (`netstat -ano` + `tasklist`), exposición de acceso remoto (`3389` RDP, `22` OpenSSH, `445` SMB), Windows Defender Firewall (`Get-NetFirewallProfile`, con `netsh advfirewall` en español e inglés como respaldo), Windows Defender (`Get-MpComputerStatus`), claves de persistencia `Run`/`RunOnce` (`winreg.KEY_READ`) con detección de comandos sospechosos (`powershell -enc`, `mshta`, `certutil`, `%TEMP%`), carpeta Inicio, tareas programadas fuera de `\Microsoft\` (`schtasks`) y, de forma opcional, actualizaciones con `winget` (`--check-updates`).
 - **Interfaz SOC didáctica:** tema Oscuro/Claro, 6 pestañas adaptadas al SO, comparativa histórica entre instantáneas, explicación clara de cada hallazgo (*qué significa* y *qué revisar sin modificar el sistema*) y exportación a JSON y Markdown.
 
 </details>
@@ -105,6 +105,21 @@ python src\collector.py
 ```
 
 Añade `--force` si deseas sobrescribir una línea base existente.
+
+**En Windows, incluso sin línea base:**
+
+- Sin línea base el panel no puede saber qué es nuevo, así que los programas de inicio, tareas programadas, archivos de la carpeta Inicio y conexiones que no son sospechosos se agrupan en **un aviso de gravedad baja por tipo** («14 programas de inicio sin revisar»). Lo sospechoso (PowerShell codificado, `mshta`, `%TEMP%`…) sigue siendo alerta alta.
+- La consulta de actualizaciones con `winget` es **opcional** (`--check-updates`, en `src\collector.py` o `src\panel.py`): se conecta a Internet y acepta los términos de los orígenes de winget, así que por defecto no se ejecuta.
+
+- Los puertos que Windows abre de serie (RPC `135`, NetBIOS `137-139`, RPC dinámico `49664+`, LLMNR `5355`, SSDP `1900`, NTP `123`, mDNS `5353`…) se reconocen como **nativos** si los sirve su proceso habitual (`svchost.exe`, `System`, `lsass.exe`…). No restan puntos y aparecen agrupados en un solo aviso informativo.
+- Si un puerto **reservado** de Windows (`135`, `137-139`, `2869`, `5357`) lo sirve **otro proceso**, se marca como alerta alta (posible suplantación), aunque la línea base lo acepte. Los puertos que Windows comparte con programas normales (multidifusión como `1900`/`5353`, rango dinámico `49664+`) se tratan como cualquier otro puerto cuando los abre otro programa, y se pueden aceptar en la línea base. Sin proceso identificable, la alerta es baja.
+- Los programas que escuchan en puertos dinámicos (`49152-65535`, cambian al reiniciar) se aceptan por nombre de proceso con `expected_public_tcp_processes`, que `--init-baseline` rellena y te muestra para que lo revises.
+- SMB (`445`) viene activo de serie: sale con gravedad **baja** si el cortafuegos bloquea la entrada y **media** si no. Solo es alta si tu línea base pide expresamente `"expect_smb_disabled": true`.
+- `--init-baseline` **nunca acepta en silencio** el Escritorio remoto (RDP), OpenSSH ni SMB: avisa por consola y te deja decidirlo editando el archivo. Tampoco guarda los puertos del rango dinámico (cambian al reiniciar) ni exime procesos por nombres genéricos como `svchost.exe`.
+- Las conexiones salientes a IP no habituales se agrupan **por programa** y se aceptan con `expected_outbound_processes` (`--init-baseline` lo rellena sin incluir procesos genéricos como `svchost.exe`). Los puertos UDP altos que abren los programas (Chrome, NVIDIA…) salen agrupados con gravedad baja y se aceptan con `expected_public_udp_processes`. Ojo: eso incluye cualquier programa desconocido en esos puertos; si no reconoces el nombre, investígalo.
+- El estado del cortafuegos se lee con `Get-NetFirewallProfile` (independiente del idioma) y, si no está disponible, con `netsh` (español e inglés). Si no se puede interpretar, el panel lo indica como «No reconocido» con el valor leído.
+
+**Índice de postura:** cada hallazgo resta según su gravedad (alta 28, media 10, baja 3). Las altas restan siempre; **las medias y bajas de una misma categoría restan como máximo 30 puntos**, para que muchos avisos del mismo tipo no lo hundan por sí solos. Las comprobaciones omitidas restan 6 y limitan el índice a 88.
 
 </details>
 

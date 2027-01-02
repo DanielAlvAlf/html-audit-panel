@@ -111,18 +111,34 @@
     if (fw.status === "active") return "Activo";
     if (fw.status === "partial") return "Parcial (perfil desactivado)";
     if (fw.status === "inactive") return "Inactivo";
-    return "Desconocido";
+    return os === "windows" ? "No reconocido" : "Desconocido";
   }
+
+  const SEVERITY_WEIGHTS = { alta: 28, media: 10, baja: 3 };
+  const CATEGORY_CAP = 30;
 
   function computeHealthScore(d) {
     if (typeof d?.score === "number" && Number.isFinite(d.score)) {
       return Math.max(0, Math.min(100, Math.round(d.score)));
     }
-    const counts = { alta: 0, media: 0, baja: 0, info: 0 };
+    // Misma fórmula que compute_health_score (src/collectors/common.py): las altas
+    // restan siempre; medias y bajas, como mucho CATEGORY_CAP puntos por categoría.
+    let altas = 0;
+    const perCategory = {};
     for (const f of d?.findings || []) {
-      if (counts[f.sev] !== undefined) counts[f.sev]++;
+      if (f.sev === "alta") {
+        altas++;
+        continue;
+      }
+      const weight = Object.prototype.hasOwnProperty.call(SEVERITY_WEIGHTS, f.sev) ? SEVERITY_WEIGHTS[f.sev] : 0;
+      if (!weight) continue;
+      const cat = f.category || "general";
+      perCategory[cat] = (perCategory[cat] || 0) + weight;
     }
-    let score = 100 - counts.alta * 28 - counts.media * 10 - counts.baja * 3;
+    let score =
+      100 -
+      altas * SEVERITY_WEIGHTS.alta -
+      Object.values(perCategory).reduce((acc, total) => acc + Math.min(total, CATEGORY_CAP), 0);
     if ((d?.skipped || []).length > 0 || (d?.errors || []).length > 0) {
       score = Math.min(score - 6, 88);
     }
@@ -155,6 +171,7 @@
             engine:
               fwRaw?.engine ||
               (os === "windows" ? "windows_defender_firewall" : "ufw"),
+            source: fwRaw?.source || (os === "windows" ? "netsh" : "ufw"),
             checked: Boolean(fwRaw?.checked),
             status: fwRaw?.status || "unknown",
             logging: fwRaw?.logging ?? null,
@@ -302,6 +319,7 @@
       updates: {
         manager: updRaw.manager || (os === "windows" ? "winget" : "apt"),
         checked: updRaw.checked ?? updRaw.upgradable != null,
+        optional: Boolean(updRaw.optional),
         upgradable: updRaw.upgradable ?? null,
         list: updList,
         total_truncated: Boolean(updRaw.total_truncated),
@@ -331,6 +349,12 @@
     };
   }
 
+  // SMB activo de serie en Windows: el colector lo gradúa (baja/media) en vez de alta.
+  const smbDefaultFinding = (d) =>
+    (d.findings || []).find((f) => /^Compartir archivos \(SMB/.test(f.title || "")) || null;
+  const isSmbDefaultRow = (d, r) =>
+    Boolean(smbDefaultFinding(d)) && r.proto === "tcp" && r.port === 445;
+
   function summarizeReport(file, data) {
     const counts = { alta: 0, media: 0, baja: 0, info: 0 };
     for (const f of data.findings || []) {
@@ -354,16 +378,18 @@
     if (counts.alta > 0) {
       return `Requiere atención inmediata: se ${counts.alta === 1 ? "detectó 1 hallazgo" : `detectaron ${counts.alta} hallazgos`} de severidad alta que conviene revisar hoy.`;
     }
+    const hasBase = Boolean(d.baseline?.loaded);
+    const refText = hasBase ? "tu línea base" : "lo esperado (sin línea base propia)";
     if (counts.media > 0) {
-      return `Conviene revisar: no hay alertas críticas, pero existen ${counts.media} cambio${counts.media === 1 ? "" : "s"} de severidad media respecto a tu línea base.`;
+      return `Conviene revisar: no hay alertas críticas, pero existen ${counts.media} cambio${counts.media === 1 ? "" : "s"} de severidad media respecto a ${refText}.`;
     }
     if (d.skipped.length > 0 || d.errors.length > 0) {
       return `Auditoría parcial: no se observaron alertas graves, aunque ${d.skipped.length + d.errors.length} comprobación${d.skipped.length + d.errors.length === 1 ? "" : "es"} quedaron incompletas.`;
     }
     if (counts.baja > 0) {
-      return `Postura saludable: todo coincide con tu línea base, con ${counts.baja} aviso${counts.baja === 1 ? "" : "s"} menor${counts.baja === 1 ? "" : "es"} de mantenimiento.`;
+      return `Postura saludable: todo coincide con ${refText}, con ${counts.baja} aviso${counts.baja === 1 ? "" : "s"} menor${counts.baja === 1 ? "" : "es"} de mantenimiento.`;
     }
-    return "Sin novedades: todos los controles coinciden con tu línea base y se completaron sin omisiones.";
+    return `Sin novedades: todos los controles coinciden con ${refText} y se completaron sin omisiones.`;
   }
 
   function findingKey(f) {
@@ -790,6 +816,8 @@
         : "UFW ON"
       : fw.status === "partial"
       ? "FW PARCIAL"
+      : fw.status !== "inactive"
+      ? "FW ?"
       : win
       ? "FW OFF"
       : "UFW OFF";
@@ -802,6 +830,9 @@
     const win = isWinReport(d);
     const redPorts = d.listening.filter((x) => x.scope === "red");
     const redUnexpected = redPorts.filter((x) => !x.expected);
+    const redSerious = redUnexpected.filter((x) => !(win && isSmbDefaultRow(d, x)));
+    const redNative = redPorts.filter((x) => x.system === "system").length;
+    const hasBase = Boolean(d.baseline?.loaded);
     const unusualConns = d.established.filter((x) => !x.known);
 
     let kpi1;
@@ -813,8 +844,9 @@
       if (rdp) openLabels.push("RDP 3389");
       if (ssh) openLabels.push("SSH 22");
       if (smb) openLabels.push("SMB 445");
+      const smbOnlyDefault = smb && !rdp && !ssh && Boolean(smbDefaultFinding(d));
       kpi1 = {
-        label: "RDP / SSH (3389 / 22)",
+        label: "Acceso remoto (RDP / SSH / SMB)",
         text:
           rdp === null && ssh === null
             ? "Sin comprobar"
@@ -824,10 +856,14 @@
         cls:
           rdp === null && ssh === null
             ? "txt-warn"
+            : smbOnlyDefault
+            ? "txt-warn"
             : openLabels.length
             ? "txt-bad"
             : "txt-ok",
-        sub: openLabels.length
+        sub: smbOnlyDefault
+          ? "Compartir archivos activo de serie (ver hallazgo)"
+          : openLabels.length
           ? "Puerto(s) de acceso remoto en red"
           : "Sin exposición en 3389, 22 ni 445",
       };
@@ -861,16 +897,22 @@
         ? "Activo"
         : fw.status === "partial"
         ? "PARCIAL"
-        : "INACTIVO",
+        : fw.status === "inactive"
+        ? "INACTIVO"
+        : "NO RECONOCIDO",
       cls: !fw.checked
         ? "txt-warn"
         : fw.status === "active"
         ? "txt-ok"
-        : "txt-bad",
+        : fw.status === "partial" || fw.status === "inactive"
+        ? "txt-bad"
+        : "txt-warn",
       sub: !fw.checked
         ? win
-          ? "No se pudo leer netsh"
+          ? "No se pudo leer el estado del cortafuegos"
           : "Requiere sudo -n"
+        : win && !["active", "partial", "inactive"].includes(fw.status)
+        ? `Estado no reconocido · ${fw.rules_total} regla(s)`
         : win
         ? `${fw.profiles.filter((p) => p.state === "on").length}/${fw.profiles.length || 3} perfiles activos · ${fw.rules_total} regla(s)`
         : `Entrada: ${(fw.defaults.incoming || "?").toUpperCase()} · ${fw.rules.length} regla(s)`,
@@ -925,8 +967,14 @@
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Puertos a la red</span>
-          <span class="kpi-value mono ${redUnexpected.length ? "txt-bad" : ""}">${d.net_ok ? redPorts.length : "?"}</span>
-          <span class="kpi-sub">${redUnexpected.length ? `${redUnexpected.length} fuera de línea base` : "Todos en línea base"}</span>
+          <span class="kpi-value mono ${redSerious.length ? "txt-bad" : redUnexpected.length ? "txt-warn" : ""}">${d.net_ok ? redPorts.length : "?"}</span>
+          <span class="kpi-sub">${esc(
+            (redUnexpected.length
+              ? `${redUnexpected.length} fuera de ${hasBase ? "línea base" : "lo esperado"}`
+              : hasBase
+              ? "Todos en línea base"
+              : "Todos esperados") + (win && redNative ? ` · ${redNative} nativos de Windows` : "")
+          )}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Conexiones activas</span>
@@ -941,7 +989,7 @@
         <div class="kpi-card">
           <span class="kpi-label">${win ? "Actualizaciones (winget)" : "Paquetes APT"}</span>
           <span class="kpi-value mono ${upd.upgradable ? "txt-cyan" : upd.upgradable === 0 ? "txt-ok" : "txt-warn"}">${upd.upgradable ?? "—"}</span>
-          <span class="kpi-sub">${upd.upgradable === null ? (win ? "winget no disponible" : "Sin comprobar") : upd.upgradable ? "Pendientes de actualizar" : "Sistema al día"}</span>
+          <span class="kpi-sub">${esc(upd.upgradable === null ? (win ? (upd.optional ? "Desactivado (opción --check-updates)" : "winget no disponible") : "Sin comprobar") : upd.upgradable ? "Pendientes de actualizar" : "Sistema al día")}</span>
         </div>
       </div>`;
 
@@ -1187,13 +1235,32 @@
                   <tbody>
                     ${listeningFiltered
                       .map((r) => {
-                        const rowCls = !r.expected && r.scope === "red" && r.proc ? "row-danger" : !r.expected ? "row-highlight" : "";
+                        const isSmbDefault = win && isSmbDefaultRow(d, r);
+                        const rowCls =
+                          win && r.system === "impostor"
+                            ? "row-danger"
+                            : isSmbDefault && !r.expected
+                            ? "row-highlight"
+                            : !r.expected && r.scope === "red" && r.proc
+                            ? "row-danger"
+                            : !r.expected
+                            ? "row-highlight"
+                            : "";
                         const scopeBadge =
                           r.scope === "red"
                             ? `<span class="pill pill-warn">Red</span>`
                             : `<span class="pill pill-muted">Local</span>`;
-                        const baseBadge = r.expected
+                        const baseBadge =
+                          win && r.system === "impostor"
+                          ? `<span class="pill pill-bad" title="${esc(r.service || "")}">Proceso inesperado</span>`
+                          : win && r.system === "system"
+                          ? `<span class="pill pill-ok" title="${esc(r.service || "")}">Nativo de Windows</span>`
+                          : r.expected
                           ? `<span class="pill pill-ok">Esperado</span>`
+                          : win && r.system === "unverified"
+                          ? `<span class="pill pill-warn" title="${esc(r.service || "")}">Nativo sin verificar</span>`
+                          : isSmbDefault
+                          ? `<span class="pill pill-warn">Compartir archivos (de serie)</span>`
                           : !r.proc
                           ? `<span class="pill pill-cyan">${win ? "Sin nombre" : "Sin proceso (sudo)"}</span>`
                           : r.scope === "red"
@@ -1936,14 +2003,24 @@
       ? `<span class="pill pill-ok">ACTIVO</span>`
       : fw.status === "partial"
       ? `<span class="pill pill-bad">PERFIL DESACTIVADO</span>`
-      : `<span class="pill pill-bad">INACTIVO</span>`;
+      : fw.status === "inactive"
+      ? `<span class="pill pill-bad">INACTIVO</span>`
+      : `<span class="pill pill-warn">NO RECONOCIDO</span>`;
+    const fwSourceCmd =
+      fw.source === "powershell" ? "Get-NetFirewallProfile" : "netsh advfirewall show allprofiles";
+    const profilePill = (p) =>
+      p.state === "on"
+        ? `<span class="pill pill-ok">ACTIVADO</span>`
+        : p.state === "off"
+        ? `<span class="pill pill-bad">DESACTIVADO</span>`
+        : `<span class="pill pill-warn" title="Valor leído: ${esc(p.state_raw || "sin dato")}">NO RECONOCIDO</span>`;
 
     const fwCard = `
       <section class="card">
         <div class="card-head">
           <div>
             <h2 class="card-title">Windows Defender Firewall ${fwBadge}</h2>
-            <p class="card-subtitle">Estado de los perfiles Dominio, Privado y Público junto con reglas entrantes activas (<code>netsh advfirewall</code>).</p>
+            <p class="card-subtitle">Estado de los perfiles Dominio, Privado y Público (<code>${esc(fwSourceCmd)}</code>) junto con reglas entrantes activas (<code>netsh advfirewall</code>).</p>
           </div>
           <span class="pill pill-muted mono">Reglas entrantes activas: ${fw.rules_total}</span>
         </div>
@@ -1955,7 +2032,7 @@
                     (p) => `<div class="mini-stat">
                       <span class="mini-stat-label">Perfil ${esc(p.name)}</span>
                       <div class="mini-stat-val">
-                        <span class="pill ${p.state === "on" ? "pill-ok" : "pill-bad"}">${p.state === "on" ? "ACTIVADO" : "DESACTIVADO"}</span>
+                        ${profilePill(p)}
                       </div>
                       <span class="kpi-sub mono">${esc(p.policy_raw || "—")}</span>
                     </div>`
@@ -1987,7 +2064,7 @@
               ${
                 fw.raw
                   ? `<details class="details-box">
-                      <summary><span>Ver salida sin procesar (netsh advfirewall show allprofiles)</span><span class="pill pill-muted">Raw</span></summary>
+                      <summary><span>Ver salida sin procesar (${esc(fwSourceCmd)})</span><span class="pill pill-muted">Raw</span></summary>
                       <div class="details-inner"><pre>${esc(fw.raw)}</pre></div>
                     </details>`
                   : ""
@@ -2016,6 +2093,8 @@
                         ${
                           p.listening === null
                             ? `<span class="pill pill-warn">Sin comprobar</span>`
+                            : p.exposed_network && p.port === 445 && smbDefaultFinding(d)
+                            ? `<span class="pill pill-warn">ACTIVO (de serie)</span>`
                             : p.exposed_network
                             ? `<span class="pill pill-bad">EXPUESTO</span>`
                             : p.listening

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import os
 import platform
-import pwd
+try:
+    import pwd
+except ImportError:  # Windows: el módulo solo existe en sistemas POSIX.
+    pwd = None  # type: ignore[assignment]
 import re
 import socket
 import subprocess
@@ -974,6 +977,7 @@ def run_audit(
     baseline_path: str | None,
     output_dir: str | None,
     panel_port: int,
+    check_updates: bool = False,  # noqa: ARG001 - apt list es local; la opción solo afecta a winget.
 ) -> int:
     user, home, uid, gid, is_root = get_target_user()
     target_baseline = (

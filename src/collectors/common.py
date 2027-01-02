@@ -24,6 +24,10 @@ DEFAULT_BASELINE: dict[str, Any] = {
     "expected_local_tcp_ports": [53, 631],
     "expected_local_processes": ["containerd"],
     "expected_public_tcp_ports": [],
+    # Windows: procesos aceptados en puertos TCP dinámicos (49152-65535), que cambian al reiniciar.
+    "expected_public_tcp_processes": [],
+    # Windows: programas cuyas conexiones salientes se aceptan aunque vayan a IP no habituales.
+    "expected_outbound_processes": [],
     "expected_public_udp_ports": [5353],
     "expected_public_udp_ranges": [],
     "expected_public_udp_processes": ["avahi-daemon", "chronyd"],
@@ -185,6 +189,9 @@ def load_baseline(path: str, explicit: bool) -> tuple[dict[str, Any], dict[str, 
         "path": path,
         "loaded": True,
         "source": "file",
+        # Claves escritas en el archivo (frente a valores por defecto), para
+        # distinguir una preferencia explícita del usuario.
+        "explicit_keys": sorted(k for k in raw if k in DEFAULT_BASELINE),
     }
 
 
@@ -198,18 +205,36 @@ def split_addr(value: str) -> tuple[str, str]:
     return host, port
 
 
+SEVERITY_WEIGHTS = {"alta": 28, "media": 10, "baja": 3}
+# Máximo que pueden restar las medias y bajas de una misma categoría (web/app.js usa el mismo valor).
+CATEGORY_CAP = 30
+
+
 def compute_health_score(
     findings: list[dict[str, Any]],
     skipped: list[str],
     errors: list[str],
 ) -> int:
     """Calcula el índice de postura (0-100) compartido entre colector, UI y Markdown."""
-    counts = {"alta": 0, "media": 0, "baja": 0, "info": 0}
+    # Las altas restan siempre. Medias y bajas restan como mucho CATEGORY_CAP puntos
+    # por categoría: decenas de avisos del mismo tipo (p. ej. conexiones) no pueden
+    # hundir el índice por sí solos, y tampoco ocultar una alerta alta.
+    altas = 0
+    per_category: dict[str, int] = {}
     for f in findings:
         sev = f.get("sev", "info")
-        if sev in counts:
-            counts[sev] += 1
-    score = 100 - counts["alta"] * 28 - counts["media"] * 10 - counts["baja"] * 3
+        if sev == "alta":
+            altas += 1
+            continue
+        weight = SEVERITY_WEIGHTS.get(sev, 0)
+        if weight:
+            cat = f.get("category") or "general"
+            per_category[cat] = per_category.get(cat, 0) + weight
+    score = (
+        100
+        - altas * SEVERITY_WEIGHTS["alta"]
+        - sum(min(total, CATEGORY_CAP) for total in per_category.values())
+    )
     if skipped or errors:
         score = min(score - 6, 88)
     return max(0, min(100, int(round(score))))

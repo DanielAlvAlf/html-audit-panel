@@ -84,7 +84,7 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting and security guarante
 <summary><strong>What does HTML Audit Panel inspect? (Linux & Windows)</strong></summary>
 
 - **Linux (`src/collectors/linux.py`):** Listening TCP/UDP ports & outbound connections (`ss`), SSH port 22 & auth logs (`journalctl`), UFW firewall status, Fail2Ban (`sshd`), systemd services / launchers / Cron persistence, top processes (`ps`), and pending APT package updates.
-- **Windows (`src/collectors/windows.py`):** Ports & PID-to-process mapping (`netstat -ano` + `tasklist`), exposed remote-access ports (`3389` RDP, `22` OpenSSH, `445` SMB), Windows Defender Firewall (`netsh advfirewall` in English & Spanish), Windows Defender status (`Get-MpComputerStatus`), Registry `Run`/`RunOnce` (`winreg.KEY_READ`) with suspicious command detection (`powershell -enc`, `mshta`, `certutil`, `%TEMP%`), Startup folder, non-Microsoft scheduled tasks (`schtasks`), and `winget` updates.
+- **Windows (`src/collectors/windows.py`):** Ports & PID-to-process mapping (`netstat -ano` + `tasklist`), exposed remote-access ports (`3389` RDP, `22` OpenSSH, `445` SMB), Windows Defender Firewall (`Get-NetFirewallProfile`, falling back to `netsh advfirewall` in English & Spanish), Windows Defender status (`Get-MpComputerStatus`), Registry `Run`/`RunOnce` (`winreg.KEY_READ`) with suspicious command detection (`powershell -enc`, `mshta`, `certutil`, `%TEMP%`), Startup folder, non-Microsoft scheduled tasks (`schtasks`), and optionally `winget` updates (`--check-updates`).
 - **Adaptive SOC UI:** Dark/Light theme, 6 OS-adaptive tabs, snapshot history diffs, didactic Spanish findings explaining *what it means* and *what read-only check to run*, and one-click JSON/Markdown export.
 
 </details>
@@ -105,6 +105,21 @@ python src\collector.py
 ```
 
 Add `--force` to overwrite an existing baseline.
+
+**On Windows, even without a baseline:**
+
+- Without a baseline the panel cannot tell what is new, so startup programs, scheduled tasks, Startup folder files and connections that are not suspicious are grouped into **one low-severity finding per type** ("14 startup programs not reviewed"). Suspicious items (encoded PowerShell, `mshta`, `%TEMP%`…) are still high severity.
+- The `winget` update check is **optional** (`--check-updates`, in `src\collector.py` or `src\panel.py`): it connects to the Internet and accepts winget's source agreements, so it does not run by default.
+
+- Ports that Windows opens by default (RPC `135`, NetBIOS `137-139`, dynamic RPC `49664+`, LLMNR `5355`, SSDP `1900`, NTP `123`, mDNS `5353`…) are recognized as **native** when served by their usual process (`svchost.exe`, `System`, `lsass.exe`…). They do not lower the score and are grouped into a single informational finding.
+- If a **reserved** Windows port (`135`, `137-139`, `2869`, `5357`) is served by **another process**, it is flagged as high severity (possible impersonation), even if the baseline allows the port. Ports that Windows shares with regular apps (multicast such as `1900`/`5353`, the dynamic range `49664+`) are treated like any other port when another app opens them, and can be allowed in the baseline. With no identifiable process, it is low severity.
+- Apps listening on dynamic ports (`49152-65535`, which change on reboot) are allowed by process name through `expected_public_tcp_processes`, which `--init-baseline` fills in and prints for you to review.
+- SMB (`445`) is enabled by default: it is reported as **low** when the firewall blocks inbound traffic and **medium** otherwise. It is only high if your baseline explicitly sets `"expect_smb_disabled": true`.
+- `--init-baseline` **never silently accepts** Remote Desktop (RDP), OpenSSH or SMB: it prints a warning and lets you decide by editing the file. It also skips dynamic-range ports (they change on reboot) and never trusts generic process names such as `svchost.exe`.
+- Outbound connections to unusual IPs are grouped **per program** and can be allowed with `expected_outbound_processes` (`--init-baseline` fills it in, leaving out generic processes such as `svchost.exe`). High UDP ports opened by apps (Chrome, NVIDIA…) are grouped as low severity and can be allowed with `expected_public_udp_processes`. Note that this applies to any unknown program on those ports; if you do not recognize the name, look into it.
+- Firewall state is read with `Get-NetFirewallProfile` (language-independent), falling back to `netsh` (English & Spanish). If the state cannot be parsed, the panel shows it as "No reconocido" (not recognized) with the raw value.
+
+**Posture score:** each finding subtracts by severity (high 28, medium 10, low 3). High findings always count in full; **medium and low findings of the same category subtract at most 30 points**, so many findings of the same kind cannot sink the score on their own. Skipped checks subtract 6 and cap the score at 88.
 
 </details>
 
